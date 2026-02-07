@@ -1,0 +1,209 @@
+package config
+
+import (
+	"time"
+
+	"github.com/PQAuth/pqauth-core/jwt"
+)
+
+// JWTKeyConfig represents a signing key configuration with algorithm
+type JWTKeyConfig struct {
+	KeyID     string          // Key identifier (kid in JWT header)
+	Algorithm string          // Algorithm: "RS256", "ES256", "ML-DSA-65", etc.
+	Key       *jwt.SigningKey // The actual signing key
+	IsDefault bool            // Whether this is the default key for signing
+}
+
+// OAuthConfig holds all configuration settings for the OAuth handler
+type OAuthConfig struct {
+	// Token configuration
+	AccessTokenDuration  time.Duration // Default: 1 hour
+	RefreshTokenDuration time.Duration // Default: 30 days
+	AuthCodeDuration     time.Duration // Default: 10 minutes
+
+	// Issuer information
+	Issuer   string   // e.g., "https://auth.example.com"
+	Audience []string // Token audience (optional)
+
+	// JWT configuration - Multiple keys/algorithms support
+	SigningKeys       []*JWTKeyConfig // Multiple signing keys for different algorithms
+	DefaultKeyID      string          // Default key ID to use if not specified
+	AllowedAlgorithms []string        // Algorithms allowed for token verification
+
+	// PKCE configuration
+	RequirePKCE                 bool     // Require PKCE for all clients
+	AllowedCodeChallengeMethods []string // Default: ["S256", "plain"]
+
+	// Security settings
+	RequireState          bool // Require state parameter for CSRF protection
+	AllowPublicClients    bool // Allow public clients without client_secret
+	AllowRefreshToken     bool // Enable refresh token rotation
+	RevokeOldRefreshToken bool // Revoke old refresh token on rotation (default: true)
+
+	// Scope configuration
+	DefaultScopes []string // Default scopes when none requested
+
+	// Token settings
+	IncludeRefreshTokenInResponse bool   // Include refresh token in token response
+	AccessTokenType               string // Token type: "Bearer" (default), "JWT", etc.
+
+	// Additional configuration
+	MaxAuthCodeRetries int // Max retries for authorization code validation
+}
+
+// DefaultOAuthConfig returns a configuration with secure default values
+func DefaultOAuthConfig() *OAuthConfig {
+	return &OAuthConfig{
+		AccessTokenDuration:  time.Hour,
+		RefreshTokenDuration: 30 * 24 * time.Hour,
+		AuthCodeDuration:     10 * time.Minute,
+
+		RequirePKCE:                 true,
+		AllowedCodeChallengeMethods: []string{"S256"},
+
+		RequireState:          true,
+		AllowPublicClients:    true,
+		AllowRefreshToken:     true,
+		RevokeOldRefreshToken: true,
+
+		DefaultScopes:                 []string{"openid"},
+		MaxAuthCodeRetries:            3,
+		IncludeRefreshTokenInResponse: true,
+		AccessTokenType:               "Bearer",
+
+		SigningKeys:       []*JWTKeyConfig{},
+		AllowedAlgorithms: []string{"RS256", "RS384", "RS512", "ES256", "ES384", "ES512", "EdDSA", "ML-DSA-44", "ML-DSA-65", "ML-DSA-87"},
+	}
+}
+
+// Validate checks if the configuration is valid
+func (c *OAuthConfig) Validate() error {
+	if c.Issuer == "" {
+		return &OAuthError{
+			Code:        "invalid_configuration",
+			Description: "issuer is required",
+		}
+	}
+
+	if c.AccessTokenDuration <= 0 {
+		return &OAuthError{
+			Code:        "invalid_configuration",
+			Description: "access token duration must be positive",
+		}
+	}
+
+	if c.AuthCodeDuration <= 0 {
+		return &OAuthError{
+			Code:        "invalid_configuration",
+			Description: "authorization code duration must be positive",
+		}
+	}
+
+	if len(c.SigningKeys) == 0 {
+		return &OAuthError{
+			Code:        "invalid_configuration",
+			Description: "at least one signing key is required",
+		}
+	}
+
+	// Validate default key exists
+	if c.DefaultKeyID != "" {
+		found := false
+		for _, key := range c.SigningKeys {
+			if key.KeyID == c.DefaultKeyID {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return &OAuthError{
+				Code:        "invalid_configuration",
+				Description: "default key ID not found in signing keys",
+			}
+		}
+	}
+
+	// Ensure at least one key is marked as default
+	hasDefault := false
+	for _, key := range c.SigningKeys {
+		if key.IsDefault {
+			hasDefault = true
+			break
+		}
+	}
+	if !hasDefault && len(c.SigningKeys) > 0 {
+		c.SigningKeys[0].IsDefault = true
+	}
+
+	return nil
+}
+
+// GetDefaultSigningKey returns the default signing key
+func (c *OAuthConfig) GetDefaultSigningKey() *JWTKeyConfig {
+	// First try DefaultKeyID
+	if c.DefaultKeyID != "" {
+		for _, key := range c.SigningKeys {
+			if key.KeyID == c.DefaultKeyID {
+				return key
+			}
+		}
+	}
+
+	// Then try IsDefault flag
+	for _, key := range c.SigningKeys {
+		if key.IsDefault {
+			return key
+		}
+	}
+
+	// Fallback to first key
+	if len(c.SigningKeys) > 0 {
+		return c.SigningKeys[0]
+	}
+
+	return nil
+}
+
+// GetSigningKey returns a signing key by key ID
+func (c *OAuthConfig) GetSigningKey(keyID string) *JWTKeyConfig {
+	for _, key := range c.SigningKeys {
+		if key.KeyID == keyID {
+			return key
+		}
+	}
+	return nil
+}
+
+// GetSigningKeyByAlgorithm returns the first signing key that matches the algorithm
+func (c *OAuthConfig) GetSigningKeyByAlgorithm(algorithm string) *JWTKeyConfig {
+	for _, key := range c.SigningKeys {
+		if key.Algorithm == algorithm {
+			return key
+		}
+	}
+	return nil
+}
+
+// AddSigningKey adds a new signing key to the configuration
+func (c *OAuthConfig) AddSigningKey(keyID, algorithm string, key *jwt.SigningKey, isDefault bool) {
+	keyConfig := &JWTKeyConfig{
+		KeyID:     keyID,
+		Algorithm: algorithm,
+		Key:       key,
+		IsDefault: isDefault,
+	}
+
+	// If this is the default, unmark others
+	if isDefault {
+		for _, k := range c.SigningKeys {
+			k.IsDefault = false
+		}
+	}
+
+	c.SigningKeys = append(c.SigningKeys, keyConfig)
+
+	// Set as default key ID if it's the default
+	if isDefault {
+		c.DefaultKeyID = keyID
+	}
+}

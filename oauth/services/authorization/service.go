@@ -1,0 +1,391 @@
+package authorization
+
+import (
+	"encoding/base64"
+	"github.com/PQAuth/pqauth-core/cryptography"
+	"github.com/PQAuth/pqauth-core/models"
+	"github.com/PQAuth/pqauth-core/utils/storage/interfaces"
+	"strings"
+	"time"
+)
+
+// IPKCEService defines the interface for PKCE operations
+type IPKCEService interface {
+	// GenerateAuthorizationCode creates a new authorization code with PKCE parameters
+	GenerateAuthorizationCode(params *models.AuthorizationCodeRequestParams, userID string) (*models.AuthorizationCodeRequest, error)
+
+	// ValidateAuthorizationCode validates an authorization code
+	ValidateAuthorizationCode(code, clientID, redirectURI string) (*models.AuthorizationCodeRequest, error)
+
+	// ValidateCodeVerifier validates the code verifier against the code challenge
+	ValidateCodeVerifier(authRequest *models.AuthorizationCodeRequest, codeVerifier string) error
+
+	// MarkAuthorizationCodeAsUsed marks an authorization code as used
+	MarkAuthorizationCodeAsUsed(authCode string) error
+}
+
+// PKCEService implements the PKCE service for OAuth 2.0
+type PKCEService struct {
+	db     interfaces.IPersistentDB
+	cache  interfaces.ICacheDB
+	hasher cryptography.Hasher
+	crypto cryptography.CryptoHelper
+	config *PKCEConfig
+}
+
+// PKCEConfig holds PKCE-specific configuration
+type PKCEConfig struct {
+	AuthCodeDuration time.Duration
+	AuthCodeLength   int
+	RequirePKCE      bool
+	AllowedMethods   []string
+	// HashAlgorithm specifies the default hashing algorithm for S256 method
+	// Supported: SHA224, SHA256, SHA384, SHA512, SHA3-224, SHA3-256, SHA3-384, SHA3-512
+	// Default: SHA256
+	HashAlgorithm string
+}
+
+// NewPKCEService creates a new PKCE service
+func NewPKCEService(
+	database interfaces.IPersistentDB,
+	cache interfaces.ICacheDB,
+	hasher cryptography.Hasher,
+	crypto cryptography.CryptoHelper,
+	config *PKCEConfig,
+) *PKCEService {
+	if config == nil {
+		config = &PKCEConfig{
+			AuthCodeDuration: 10 * time.Minute,
+			AuthCodeLength:   32,
+			RequirePKCE:      true,
+			AllowedMethods: []string{
+				"PLAIN",
+				"S256", "SHA256",
+				"S224", "SHA224",
+				"S384", "SHA384",
+				"S512", "SHA512",
+				"S3-224", "SHA3-224",
+				"S3-256", "SHA3-256",
+				"S3-384", "SHA3-384",
+				"S3-512", "SHA3-512",
+				"SHAKE128",
+				"SHAKE256",
+			},
+			HashAlgorithm: cryptography.SHA256,
+		}
+	}
+
+	// Set default hash algorithm if not specified
+	if config.HashAlgorithm == "" {
+		config.HashAlgorithm = cryptography.SHA256
+	}
+
+	return &PKCEService{
+		db:     database,
+		cache:  cache,
+		hasher: hasher,
+		crypto: crypto,
+		config: config,
+	}
+}
+
+// GenerateAuthorizationCode creates a new authorization code with PKCE parameters
+func (s *PKCEService) GenerateAuthorizationCode(params *models.AuthorizationCodeRequestParams, userID string) (*models.AuthorizationCodeRequest, error) {
+	// Validate PKCE parameters
+	if err := s.validatePKCEParams(params); err != nil {
+		return nil, err
+	}
+
+	// Generate authorization code
+	authCode, err := s.crypto.GenerateRandomString(s.config.AuthCodeLength)
+	if err != nil {
+		return nil, &PKCEError{
+			Code:        "server_error",
+			Description: "failed to generate authorization code",
+		}
+	}
+
+	// Create authorization code request
+	now := time.Now()
+	authRequest := &models.AuthorizationCodeRequest{
+		AuthorizationCodeRequestParams: *params,
+		AuthCode:                       authCode,
+		UserID:                         userID,
+		Used:                           false,
+		ExpiresAt:                      now.Add(s.config.AuthCodeDuration),
+		CreatedAt:                      now,
+	}
+
+	// Store authorization code in database
+	if err := s.db.StoreAuthorizationCode(authRequest); err != nil {
+		return nil, &PKCEError{
+			Code:        "server_error",
+			Description: "failed to store authorization code",
+		}
+	}
+
+	return authRequest, nil
+}
+
+// ValidateAuthorizationCode validates an authorization code and returns the associated request
+func (s *PKCEService) ValidateAuthorizationCode(code, clientID, redirectURI string) (*models.AuthorizationCodeRequest, error) {
+	if code == "" {
+		return nil, &PKCEError{
+			Code:        "invalid_grant",
+			Description: "authorization code is required",
+		}
+	}
+
+	// Retrieve authorization code
+	authRequest, err := s.db.GetAuthorizationCode(code)
+	if err != nil {
+		return nil, &PKCEError{
+			Code:        "invalid_grant",
+			Description: "invalid authorization code",
+		}
+	}
+
+	// Validate code hasn't been used
+	if authRequest.Used {
+		return nil, &PKCEError{
+			Code:        "invalid_grant",
+			Description: "authorization code has already been used",
+		}
+	}
+
+	// Validate code hasn't expired
+	if time.Now().After(authRequest.ExpiresAt) {
+		return nil, &PKCEError{
+			Code:        "invalid_grant",
+			Description: "authorization code has expired",
+		}
+	}
+
+	// Validate client ID matches
+	if authRequest.ClientID != clientID {
+		return nil, &PKCEError{
+			Code:        "invalid_grant",
+			Description: "client_id mismatch",
+		}
+	}
+
+	// Validate redirect URI matches
+	if authRequest.RedirectURI != redirectURI {
+		return nil, &PKCEError{
+			Code:        "invalid_grant",
+			Description: "redirect_uri mismatch",
+		}
+	}
+
+	return authRequest, nil
+}
+
+// ValidateCodeVerifier validates the code verifier against the code challenge
+func (s *PKCEService) ValidateCodeVerifier(authRequest *models.AuthorizationCodeRequest, codeVerifier string) error {
+	if authRequest.CodeChallenge == "" {
+		// No PKCE used, which is okay if not required
+		if s.config.RequirePKCE {
+			return &PKCEError{
+				Code:        "invalid_grant",
+				Description: "PKCE is required but code_challenge was not provided",
+			}
+		}
+		return nil
+	}
+
+	if codeVerifier == "" {
+		return &PKCEError{
+			Code:        "invalid_grant",
+			Description: "code_verifier is required",
+		}
+	}
+
+	// Validate code verifier
+	var hash []byte
+	var err error
+	var computedChallenge string
+
+	codeChallengeMethod := strings.ToUpper(authRequest.CodeChallengeMethod)
+
+	switch codeChallengeMethod {
+	case "PLAIN":
+		computedChallenge = codeVerifier
+	case "MD5":
+		hash, err = s.hasher.HashBytesRaw([]byte(codeVerifier), cryptography.MD5)
+	case "SHA1":
+		hash, err = s.hasher.HashBytesRaw([]byte(codeVerifier), cryptography.SHA1)
+	case "S224", "SHA224":
+		hash, err = s.hasher.HashBytesRaw([]byte(codeVerifier), cryptography.SHA224)
+	case "S256", "SHA256":
+		hash, err = s.hasher.HashBytesRaw([]byte(codeVerifier), cryptography.SHA256)
+	case "S384", "SHA384":
+		hash, err = s.hasher.HashBytesRaw([]byte(codeVerifier), cryptography.SHA384)
+	case "S512", "SHA512":
+		hash, err = s.hasher.HashBytesRaw([]byte(codeVerifier), cryptography.SHA512)
+	case "S3-224", "SHA3-224":
+		hash, err = s.hasher.HashBytesRaw([]byte(codeVerifier), cryptography.SHA3_224)
+	case "S3-256", "SHA3-256":
+		hash, err = s.hasher.HashBytesRaw([]byte(codeVerifier), cryptography.SHA3_256)
+	case "S3-384", "SHA3-384":
+		hash, err = s.hasher.HashBytesRaw([]byte(codeVerifier), cryptography.SHA3_384)
+	case "S3-512", "SHA3-512":
+		hash, err = s.hasher.HashBytesRaw([]byte(codeVerifier), cryptography.SHA3_512)
+	case "SHAKE128":
+		hash, err = s.hasher.ShakeHashRaw([]byte(codeVerifier), cryptography.SHAKE128, 32)
+	case "SHAKE256":
+		hash, err = s.hasher.ShakeHashRaw([]byte(codeVerifier), cryptography.SHAKE256, 64)
+	default:
+		return &PKCEError{
+			Code:        "invalid_request",
+			Description: "unsupported code_challenge_method",
+		}
+	}
+
+	// Handle hashing errors
+	if err != nil {
+		return &PKCEError{
+			Code:        "server_error",
+			Description: "failed to compute code challenge",
+		}
+	}
+
+	// Encode hash if not using plain method
+	if codeChallengeMethod != "PLAIN" {
+		computedChallenge = base64.RawURLEncoding.EncodeToString(hash)
+	}
+
+	if computedChallenge != authRequest.CodeChallenge {
+		return &PKCEError{
+			Code:        "invalid_grant",
+			Description: "code_verifier does not match code_challenge",
+		}
+	}
+
+	return nil
+}
+
+// MarkAuthorizationCodeAsUsed marks an authorization code as used
+func (s *PKCEService) MarkAuthorizationCodeAsUsed(authCode string) error {
+	authRequest, err := s.db.GetAuthorizationCode(authCode)
+	if err != nil {
+		return err
+	}
+
+	authRequest.Used = true
+	return s.db.UpdateAuthorizationCode(authRequest)
+}
+
+// validatePKCEParams validates PKCE parameters
+func (s *PKCEService) validatePKCEParams(params *models.AuthorizationCodeRequestParams) error {
+	// If PKCE is required, validate code_challenge
+	if s.config.RequirePKCE && params.CodeChallenge == "" {
+		return &PKCEError{
+			Code:        "invalid_request",
+			Description: "code_challenge is required",
+		}
+	}
+
+	// If code_challenge is provided, validate code_challenge_method
+	if params.CodeChallenge != "" {
+		if params.CodeChallengeMethod == "" {
+			params.CodeChallengeMethod = "PLAIN" // Default to plain if not specified
+		}
+
+		// Validate method is allowed
+		methodAllowed := false
+		for _, allowed := range s.config.AllowedMethods {
+			if params.CodeChallengeMethod == allowed {
+				methodAllowed = true
+				break
+			}
+		}
+
+		if !methodAllowed {
+			return &PKCEError{
+				Code:        "invalid_request",
+				Description: "unsupported code_challenge_method: " + params.CodeChallengeMethod,
+			}
+		}
+
+		// Validate code_challenge format
+		if err := s.validateCodeChallenge(params.CodeChallenge); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// validateCodeChallenge validates the format of a code challenge
+func (s *PKCEService) validateCodeChallenge(challenge string) error {
+	// Code challenge must be 43-128 characters
+	if len(challenge) < 43 || len(challenge) > 128 {
+		return &PKCEError{
+			Code:        "invalid_request",
+			Description: "code_challenge must be between 43 and 128 characters",
+		}
+	}
+
+	// Code challenge must be base64url encoded
+	if !isBase64URL(challenge) {
+		return &PKCEError{
+			Code:        "invalid_request",
+			Description: "code_challenge must be base64url encoded",
+		}
+	}
+
+	return nil
+}
+
+// isBase64URL checks if a string is valid base64url encoding
+func isBase64URL(s string) bool {
+	// Base64URL uses A-Z, a-z, 0-9, -, _ and no padding
+	for _, c := range s {
+		if !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+// GenerateCodeVerifierAndChallenge generates a code verifier and challenge for PKCE
+// This is a helper function for clients.
+// algorithm specifies the hash algorithm to use. If empty, defaults to SHA256.
+// Supported algorithms: SHA224, SHA256, SHA384, SHA512, SHA3-224, SHA3-256, SHA3-384, SHA3-512
+func GenerateCodeVerifierAndChallenge(algorithm string) (verifier, challenge string, err error) {
+	crypto := &cryptography.DefaultCryptoHelper{}
+	hasher := &cryptography.DefaultHasher{}
+
+	// Default to SHA256 if no algorithm specified
+	if algorithm == "" {
+		algorithm = cryptography.SHA256
+	}
+
+	// Generate 43-128 character verifier (using 64 for good entropy)
+	verifier, err = crypto.GenerateRandomString(64)
+	if err != nil {
+		return "", "", err
+	}
+
+	// Compute challenge using the specified hashing algorithm
+	hash, err := hasher.HashBytesRaw([]byte(verifier), algorithm)
+	if err != nil {
+		return "", "", err
+	}
+	challenge = base64.RawURLEncoding.EncodeToString(hash)
+
+	return verifier, challenge, nil
+}
+
+// PKCEError represents a PKCE-specific error
+type PKCEError struct {
+	Code        string `json:"error"`
+	Description string `json:"error_description,omitempty"`
+}
+
+func (e *PKCEError) Error() string {
+	if e.Description != "" {
+		return e.Code + ": " + e.Description
+	}
+	return e.Code
+}

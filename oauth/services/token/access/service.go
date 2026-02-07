@@ -1,0 +1,232 @@
+package access
+
+import (
+	"strings"
+	"time"
+
+	"github.com/PQAuth/pqauth-core/jwt"
+	"github.com/PQAuth/pqauth-core/models"
+	"github.com/PQAuth/pqauth-core/utils/storage/interfaces"
+)
+
+// IAccessTokenService defines the interface for access token operations
+type IAccessTokenService interface {
+	// GenerateAccessToken creates a new access token
+	GenerateAccessToken(clientID, userID string, scope []string, signingKey *jwt.SigningKey) (*models.AccessToken, error)
+
+	// ValidateAccessToken validates an access token
+	ValidateAccessToken(token string) (*models.AccessToken, error)
+
+	// RevokeAccessToken revokes an access token
+	RevokeAccessToken(token string) error
+
+	// IntrospectToken validates and returns token information (RFC 7662)
+	IntrospectToken(token string) (map[string]any, error)
+}
+
+// AccessTokenService implements access token operations
+type AccessTokenService struct {
+	db     interfaces.IPersistentDB
+	cache  interfaces.ICacheDB
+	jwt    jwt.JWTHelper
+	config *AccessTokenConfig
+}
+
+// AccessTokenConfig holds access token configuration
+type AccessTokenConfig struct {
+	TokenDuration time.Duration
+	Issuer        string
+	Audience      []string // Optional audience claim
+}
+
+// NewAccessTokenService creates a new access token service
+func NewAccessTokenService(
+	database interfaces.IPersistentDB,
+	cache interfaces.ICacheDB,
+	jwtHelper jwt.JWTHelper,
+	config *AccessTokenConfig,
+) *AccessTokenService {
+	if config == nil {
+		config = &AccessTokenConfig{
+			TokenDuration: time.Hour,
+			Issuer:        "pqauth",
+		}
+	}
+
+	return &AccessTokenService{
+		db:     database,
+		cache:  cache,
+		jwt:    jwtHelper,
+		config: config,
+	}
+}
+
+// GenerateAccessToken creates a new access token
+func (s *AccessTokenService) GenerateAccessToken(
+	clientID, userID string,
+	scope []string,
+	signingKey *jwt.SigningKey,
+) (*models.AccessToken, error) {
+	now := time.Now()
+	expiresAt := now.Add(s.config.TokenDuration)
+
+	// Create JWT payload
+	payload := map[string]any{
+		"sub":       userID,
+		"client_id": clientID,
+		"scope":     strings.Join(scope, " "),
+	}
+
+	// JWT options
+	options := &jwt.JWTOptions{
+		Issuer:    s.config.Issuer,
+		ExpiresIn: s.config.TokenDuration,
+	}
+
+	// Add audience if configured
+	if len(s.config.Audience) > 0 {
+		options.Audience = s.config.Audience
+	}
+
+	// Sign JWT token
+	tokenString, err := s.jwt.Sign(payload, signingKey, options)
+	if err != nil {
+		return nil, &AccessTokenError{
+			Code:        "server_error",
+			Description: "failed to generate access token",
+		}
+	}
+
+	// Create access token model
+	accessToken := &models.AccessToken{
+		Token:     tokenString,
+		TokenType: "Bearer",
+		ExpiresIn: int64(s.config.TokenDuration.Seconds()),
+		Scope:     scope,
+		ClientID:  clientID,
+		UserID:    userID,
+		ExpiresAt: expiresAt,
+		Revoked:   false,
+		CreatedAt: now,
+	}
+
+	// Store access token in database
+	if err := s.db.StoreAccessToken(accessToken); err != nil {
+		return nil, &AccessTokenError{
+			Code:        "server_error",
+			Description: "failed to store access token",
+		}
+	}
+
+	return accessToken, nil
+}
+
+// ValidateAccessToken validates an access token
+func (s *AccessTokenService) ValidateAccessToken(token string) (*models.AccessToken, error) {
+	if token == "" {
+		return nil, &AccessTokenError{
+			Code:        "invalid_token",
+			Description: "token is required",
+		}
+	}
+
+	// Remove "Bearer " prefix if present
+	token = strings.TrimPrefix(token, "Bearer ")
+
+	// Retrieve token from database
+	accessToken, err := s.db.GetAccessToken(token)
+	if err != nil {
+		return nil, &AccessTokenError{
+			Code:        "invalid_token",
+			Description: "token not found",
+		}
+	}
+
+	// Check if token is revoked
+	if accessToken.Revoked {
+		return nil, &AccessTokenError{
+			Code:        "invalid_token",
+			Description: "token has been revoked",
+		}
+	}
+
+	// Check if token is expired
+	if time.Now().After(accessToken.ExpiresAt) {
+		return nil, &AccessTokenError{
+			Code:        "expired_token",
+			Description: "token has expired",
+		}
+	}
+
+	return accessToken, nil
+}
+
+// RevokeAccessToken revokes an access token
+func (s *AccessTokenService) RevokeAccessToken(token string) error {
+	if token == "" {
+		return &AccessTokenError{
+			Code:        "invalid_token",
+			Description: "token is required",
+		}
+	}
+
+	// Remove "Bearer " prefix if present
+	token = strings.TrimPrefix(token, "Bearer ")
+
+	// Retrieve token from database
+	accessToken, err := s.db.GetAccessToken(token)
+	if err != nil {
+		return &AccessTokenError{
+			Code:        "invalid_token",
+			Description: "token not found",
+		}
+	}
+
+	// Mark token as revoked
+	accessToken.Revoked = true
+	if err := s.db.UpdateAccessToken(accessToken); err != nil {
+		return &AccessTokenError{
+			Code:        "server_error",
+			Description: "failed to revoke token",
+		}
+	}
+
+	return nil
+}
+
+// IntrospectToken validates and returns token information (RFC 7662)
+func (s *AccessTokenService) IntrospectToken(token string) (map[string]any, error) {
+	accessToken, err := s.ValidateAccessToken(token)
+	if err != nil {
+		// Return inactive token response
+		return map[string]any{
+			"active": false,
+		}, nil
+	}
+
+	// Return active token information
+	return map[string]any{
+		"active":     true,
+		"scope":      strings.Join(accessToken.Scope, " "),
+		"client_id":  accessToken.ClientID,
+		"username":   accessToken.UserID,
+		"token_type": accessToken.TokenType,
+		"exp":        accessToken.ExpiresAt.Unix(),
+		"iat":        accessToken.CreatedAt.Unix(),
+		"sub":        accessToken.UserID,
+		"iss":        s.config.Issuer,
+	}, nil
+}
+
+// AccessTokenError represents an access token error
+type AccessTokenError struct {
+	Code        string `json:"error"`
+	Description string `json:"error_description,omitempty"`
+}
+
+func (e *AccessTokenError) Error() string {
+	if e.Description != "" {
+		return e.Code + ": " + e.Description
+	}
+	return e.Code
+}
