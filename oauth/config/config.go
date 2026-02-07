@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/PQAuth/pqauth-core/jwt"
+	"github.com/PQAuth/pqauth-svr-core/utils"
 )
 
 // JWTKeyConfig represents a signing key configuration with algorithm
@@ -79,28 +80,28 @@ func DefaultOAuthConfig() *OAuthConfig {
 // Validate checks if the configuration is valid
 func (c *OAuthConfig) Validate() error {
 	if c.Issuer == "" {
-		return &OAuthError{
+		return &utils.OAuthError{
 			Code:        "invalid_configuration",
 			Description: "issuer is required",
 		}
 	}
 
 	if c.AccessTokenDuration <= 0 {
-		return &OAuthError{
+		return &utils.OAuthError{
 			Code:        "invalid_configuration",
 			Description: "access token duration must be positive",
 		}
 	}
 
 	if c.AuthCodeDuration <= 0 {
-		return &OAuthError{
+		return &utils.OAuthError{
 			Code:        "invalid_configuration",
 			Description: "authorization code duration must be positive",
 		}
 	}
 
 	if len(c.SigningKeys) == 0 {
-		return &OAuthError{
+		return &utils.OAuthError{
 			Code:        "invalid_configuration",
 			Description: "at least one signing key is required",
 		}
@@ -116,7 +117,7 @@ func (c *OAuthConfig) Validate() error {
 			}
 		}
 		if !found {
-			return &OAuthError{
+			return &utils.OAuthError{
 				Code:        "invalid_configuration",
 				Description: "default key ID not found in signing keys",
 			}
