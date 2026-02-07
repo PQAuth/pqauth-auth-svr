@@ -4,7 +4,7 @@ import (
 	"encoding/base64"
 	"github.com/PQAuth/pqauth-core/cryptography"
 	"github.com/PQAuth/pqauth-core/models"
-	"github.com/PQAuth/pqauth-core/utils/storage/interfaces"
+	"github.com/PQAuth/pqauth-svr-core/utils/storage/interfaces"
 	"strings"
 	"time"
 )

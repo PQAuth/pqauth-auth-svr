@@ -6,7 +6,7 @@ import (
 
 	"github.com/PQAuth/pqauth-core/jwt"
 	"github.com/PQAuth/pqauth-core/models"
-	"github.com/PQAuth/pqauth-core/utils/storage/interfaces"
+	"github.com/PQAuth/pqauth-svr-core/utils/storage/interfaces"
 )
 
 // IAccessTokenService defines the interface for access token operations

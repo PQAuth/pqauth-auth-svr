@@ -1,10 +1,10 @@
-module pqauth-auth-svr
+module github.com/PQAuth/pqauth-auth-svr
 
 go 1.25.1
 
 require (
-	github.com/PQAuth/pqauth-core v0.0.0-20260204110113-02c0c4bbad6d
-	github.com/PQAuth/pqauth-svr-core v0.0.0-20260207034743-15c9a90ad14f
+	github.com/PQAuth/pqauth-core v0.0.0-20260207035645-5b54ea368665
+	github.com/PQAuth/pqauth-svr-core v0.0.0-20260207035823-92b1a5e4194a
 )
 
 require (

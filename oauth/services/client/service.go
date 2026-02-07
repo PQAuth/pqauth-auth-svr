@@ -3,9 +3,10 @@ package client
 import (
 	"strings"
 
+	"github.com/PQAuth/pqauth-auth-svr/oauth/config"
 	"github.com/PQAuth/pqauth-core/models"
-	"github.com/PQAuth/pqauth-core/oauth/config"
-	"github.com/PQAuth/pqauth-core/utils/storage/interfaces"
+	"github.com/PQAuth/pqauth-svr-core/utils"
+	"github.com/PQAuth/pqauth-svr-core/utils/storage/interfaces"
 )
 
 // IClientService defines the interface for client management operations
@@ -40,12 +41,12 @@ func NewClientService(database interfaces.IPersistentDB, cfg *config.OAuthConfig
 // ValidateClient validates a client's credentials
 func (s *ClientService) ValidateClient(clientID, clientSecret string) (*models.Client, error) {
 	if clientID == "" {
-		return nil, config.NewInvalidClientError("client_id is required")
+		return nil, utils.NewInvalidClientError("client_id is required")
 	}
 
 	client, err := s.db.GetClient(clientID)
 	if err != nil {
-		return nil, config.NewInvalidClientError("client not found")
+		return nil, utils.NewInvalidClientError("client not found")
 	}
 
 	// Public clients don't require client_secret
@@ -53,12 +54,12 @@ func (s *ClientService) ValidateClient(clientID, clientSecret string) (*models.C
 		if s.config.AllowPublicClients {
 			return client, nil
 		}
-		return nil, config.NewInvalidClientError("public clients are not allowed")
+		return nil, utils.NewInvalidClientError("public clients are not allowed")
 	}
 
 	// Confidential clients require client_secret
 	if client.Secret != clientSecret {
-		return nil, config.NewInvalidClientError("invalid client credentials")
+		return nil, utils.NewInvalidClientError("invalid client credentials")
 	}
 
 	return client, nil
@@ -67,12 +68,12 @@ func (s *ClientService) ValidateClient(clientID, clientSecret string) (*models.C
 // GetClient retrieves a client by ID
 func (s *ClientService) GetClient(clientID string) (*models.Client, error) {
 	if clientID == "" {
-		return nil, config.NewInvalidClientError("client_id is required")
+		return nil, utils.NewInvalidClientError("client_id is required")
 	}
 
 	client, err := s.db.GetClient(clientID)
 	if err != nil {
-		return nil, config.NewInvalidClientError("client not found")
+		return nil, utils.NewInvalidClientError("client not found")
 	}
 
 	return client, nil

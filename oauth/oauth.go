@@ -7,13 +7,14 @@ import (
 	"github.com/PQAuth/pqauth-core/cryptography"
 	"github.com/PQAuth/pqauth-core/jwt"
 	"github.com/PQAuth/pqauth-core/models"
-	"github.com/PQAuth/pqauth-core/oauth/config"
-	"github.com/PQAuth/pqauth-core/oauth/services/authorization"
-	"github.com/PQAuth/pqauth-core/oauth/services/client"
-	"github.com/PQAuth/pqauth-core/oauth/services/token/access"
-	"github.com/PQAuth/pqauth-core/oauth/services/token/refresh"
-	"github.com/PQAuth/pqauth-core/oauth/services/user"
-	"github.com/PQAuth/pqauth-core/utils/storage/interfaces"
+	"github.com/PQAuth/pqauth-svr-core/utils"
+	"github.com/PQAuth/pqauth-auth-svr/oauth/config"
+	"github.com/PQAuth/pqauth-auth-svr/oauth/services/authorization"
+	"github.com/PQAuth/pqauth-auth-svr/oauth/services/client"
+	"github.com/PQAuth/pqauth-auth-svr/oauth/services/token/access"
+	"github.com/PQAuth/pqauth-auth-svr/oauth/services/token/refresh"
+	"github.com/PQAuth/pqauth-auth-svr/oauth/services/user"
+	"github.com/PQAuth/pqauth-svr-core/utils/storage/interfaces"
 )
 
 // OauthHandler is the main handler for OAuth 2.0 operations
@@ -133,20 +134,20 @@ func (h *OauthHandler) AuthorizeEndpoint(params *models.AuthorizationCodeRequest
 
 	// Validate redirect URI
 	if !h.clientService.ValidateRedirectURI(client, params.RedirectURI) {
-		return nil, config.NewInvalidRequestError("invalid redirect_uri")
+		return nil, utils.NewInvalidRequestError("invalid redirect_uri")
 	}
 
 	// Validate response type
 	if params.ResponseType != "code" {
-		return nil, &config.OAuthError{
-			Code:        config.ErrorUnsupportedResponseType,
+		return nil, &utils.OAuthError{
+			Code:        utils.ErrorUnsupportedResponseType,
 			Description: "only 'code' response type is supported",
 		}
 	}
 
 	// Validate state parameter if required
 	if h.config.RequireState && params.State == "" {
-		return nil, config.NewInvalidRequestError("state parameter is required")
+		return nil, utils.NewInvalidRequestError("state parameter is required")
 	}
 
 	// Parse and validate scope
@@ -168,8 +169,8 @@ func (h *OauthHandler) AuthorizeEndpoint(params *models.AuthorizationCodeRequest
 func (h *OauthHandler) TokenEndpoint(params *models.TokenRequestParams) (map[string]any, error) {
 	// Validate grant type
 	if params.GrantType != "authorization_code" && params.GrantType != "refresh_token" {
-		return nil, &config.OAuthError{
-			Code:        config.ErrorUnsupportedGrantType,
+		return nil, &utils.OAuthError{
+			Code:        utils.ErrorUnsupportedGrantType,
 			Description: "only 'authorization_code' and 'refresh_token' grant types are supported",
 		}
 	}
@@ -179,8 +180,8 @@ func (h *OauthHandler) TokenEndpoint(params *models.TokenRequestParams) (map[str
 	}
 
 	// Handle refresh token grant (if implemented)
-	return nil, &config.OAuthError{
-		Code:        config.ErrorUnsupportedGrantType,
+	return nil, &utils.OAuthError{
+		Code:        utils.ErrorUnsupportedGrantType,
 		Description: "refresh_token grant not yet implemented",
 	}
 }
@@ -206,7 +207,7 @@ func (h *OauthHandler) handleAuthorizationCodeGrant(params *models.TokenRequestP
 
 	// Mark authorization code as used
 	if err := h.pkceService.MarkAuthorizationCodeAsUsed(authCode.AuthCode); err != nil {
-		return nil, config.NewInvalidGrantError("failed to mark authorization code as used")
+		return nil, utils.NewInvalidGrantError("failed to mark authorization code as used")
 	}
 
 	// Parse scope
@@ -215,7 +216,7 @@ func (h *OauthHandler) handleAuthorizationCodeGrant(params *models.TokenRequestP
 	// Get default signing key from config
 	defaultKey := h.config.GetDefaultSigningKey()
 	if defaultKey == nil {
-		return nil, config.NewInvalidRequestError("no signing key configured")
+		return nil, utils.NewInvalidRequestError("no signing key configured")
 	}
 
 	// Generate access token
@@ -308,17 +309,17 @@ func (h *OauthHandler) AuthenticateUser(username, password string) (*models.User
 // Returns the validated client if successful, error otherwise
 func (h *OauthHandler) ValidateClientAssertion(clientID, assertion, tokenEndpoint string) (*models.Client, error) {
 	if clientID == "" {
-		return nil, config.NewInvalidClientError("client_id is required")
+		return nil, utils.NewInvalidClientError("client_id is required")
 	}
 
 	if assertion == "" {
-		return nil, config.NewInvalidClientError("client_assertion is required")
+		return nil, utils.NewInvalidClientError("client_assertion is required")
 	}
 
 	// Get the client to retrieve their information
 	client, err := h.clientService.GetClient(clientID)
 	if err != nil {
-		return nil, config.NewInvalidClientError("invalid client")
+		return nil, utils.NewInvalidClientError("invalid client")
 	}
 
 	// For validation, we need to use the JWKS manager or a verification key
@@ -341,7 +342,7 @@ func (h *OauthHandler) ValidateClientAssertion(clientID, assertion, tokenEndpoin
 	// - Expiration is not in the past (RequireExp: true)
 	_, err = h.jwt.VerifyWithJWKS(assertion, h.jwks, validationOpts)
 	if err != nil {
-		return nil, config.NewInvalidClientError("invalid client assertion: " + err.Error())
+		return nil, utils.NewInvalidClientError("invalid client assertion: " + err.Error())
 	}
 
 	// All validations passed, return the authenticated client

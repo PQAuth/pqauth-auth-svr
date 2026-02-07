@@ -5,8 +5,8 @@ import (
 
 	"github.com/PQAuth/pqauth-core/cryptography"
 	"github.com/PQAuth/pqauth-core/models"
-	"github.com/PQAuth/pqauth-core/oauth/config"
-	"github.com/PQAuth/pqauth-core/utils/storage/interfaces"
+	"github.com/PQAuth/pqauth-svr-core/utils"
+	"github.com/PQAuth/pqauth-svr-core/utils/storage/interfaces"
 )
 
 // IRefreshTokenService defines the interface for refresh token operations
@@ -74,13 +74,13 @@ func (s *RefreshTokenService) GenerateRefreshToken(clientID, userID string, scop
 	// Generate token ID
 	tokenID, err := s.crypto.GenerateRandomString(s.config.TokenIDLength)
 	if err != nil {
-		return nil, config.NewInvalidRequestError("failed to generate refresh token")
+		return nil, utils.NewInvalidRequestError("failed to generate refresh token")
 	}
 
 	// Generate family ID (for token rotation tracking)
 	familyID, err := s.crypto.GenerateRandomString(s.config.TokenIDLength)
 	if err != nil {
-		return nil, config.NewInvalidRequestError("failed to generate family ID")
+		return nil, utils.NewInvalidRequestError("failed to generate family ID")
 	}
 
 	now := time.Now()
@@ -99,7 +99,7 @@ func (s *RefreshTokenService) GenerateRefreshToken(clientID, userID string, scop
 	// Store refresh token (you'll need to add this method to IPersistentDB)
 	// For now, this is a placeholder - you should implement StoreRefreshToken in your DB interface
 	// if err := s.db.StoreRefreshToken(refreshToken); err != nil {
-	// 	return nil, config.NewInvalidRequestError("failed to store refresh token")
+	// 	return nil, utils.NewInvalidRequestError("failed to store refresh token")
 	// }
 
 	return refreshToken, nil
@@ -108,17 +108,17 @@ func (s *RefreshTokenService) GenerateRefreshToken(clientID, userID string, scop
 // ValidateRefreshToken validates a refresh token
 func (s *RefreshTokenService) ValidateRefreshToken(tokenID string) (*models.RefreshToken, error) {
 	if tokenID == "" {
-		return nil, config.NewInvalidTokenError("token_id is required")
+		return nil, utils.NewInvalidTokenError("token_id is required")
 	}
 
 	// Retrieve refresh token (you'll need to add this method to IPersistentDB)
 	// refreshToken, err := s.db.GetRefreshToken(tokenID)
 	// if err != nil {
-	// 	return nil, config.NewInvalidTokenError("refresh token not found")
+	// 	return nil, utils.NewInvalidTokenError("refresh token not found")
 	// }
 
 	// For now, return a placeholder error
-	return nil, config.NewInvalidTokenError("refresh token validation not fully implemented - add GetRefreshToken to DB interface")
+	return nil, utils.NewInvalidTokenError("refresh token validation not fully implemented - add GetRefreshToken to DB interface")
 
 	// Check if token is revoked
 	// if refreshToken.Revoked {
@@ -127,7 +127,7 @@ func (s *RefreshTokenService) ValidateRefreshToken(tokenID string) (*models.Refr
 	// 		// Revoke entire token family
 	// 		s.RevokeTokenFamily(refreshToken.FamilyId)
 	// 	}
-	// 	return nil, config.NewInvalidTokenError("refresh token has been revoked")
+	// 	return nil, utils.NewInvalidTokenError("refresh token has been revoked")
 	// }
 
 	// Check if token is expired
@@ -141,21 +141,21 @@ func (s *RefreshTokenService) ValidateRefreshToken(tokenID string) (*models.Refr
 // RevokeRefreshToken revokes a refresh token
 func (s *RefreshTokenService) RevokeRefreshToken(tokenID string) error {
 	if tokenID == "" {
-		return config.NewInvalidTokenError("token_id is required")
+		return utils.NewInvalidTokenError("token_id is required")
 	}
 
 	// Retrieve and revoke token (you'll need to add these methods to IPersistentDB)
 	// refreshToken, err := s.db.GetRefreshToken(tokenID)
 	// if err != nil {
-	// 	return config.NewInvalidTokenError("refresh token not found")
+	// 	return utils.NewInvalidTokenError("refresh token not found")
 	// }
 
 	// refreshToken.Revoked = true
 	// if err := s.db.UpdateRefreshToken(refreshToken); err != nil {
-	// 	return config.NewInvalidRequestError("failed to revoke refresh token")
+	// 	return utils.NewInvalidRequestError("failed to revoke refresh token")
 	// }
 
-	return config.NewInvalidRequestError("refresh token revocation not fully implemented - add GetRefreshToken and UpdateRefreshToken to DB interface")
+	return utils.NewInvalidRequestError("refresh token revocation not fully implemented - add GetRefreshToken and UpdateRefreshToken to DB interface")
 }
 
 // RotateRefreshToken creates a new refresh token and revokes the old one
@@ -169,7 +169,7 @@ func (s *RefreshTokenService) RotateRefreshToken(oldTokenID string) (*models.Ref
 	// Generate new token ID
 	newTokenID, err := s.crypto.GenerateRandomString(s.config.TokenIDLength)
 	if err != nil {
-		return nil, config.NewInvalidRequestError("failed to generate new refresh token")
+		return nil, utils.NewInvalidRequestError("failed to generate new refresh token")
 	}
 
 	now := time.Now()
@@ -187,7 +187,7 @@ func (s *RefreshTokenService) RotateRefreshToken(oldTokenID string) (*models.Ref
 
 	// Store new token
 	// if err := s.db.StoreRefreshToken(newToken); err != nil {
-	// 	return nil, config.NewInvalidRequestError("failed to store new refresh token")
+	// 	return nil, utils.NewInvalidRequestError("failed to store new refresh token")
 	// }
 
 	// Revoke old token if configured
@@ -201,13 +201,13 @@ func (s *RefreshTokenService) RotateRefreshToken(oldTokenID string) (*models.Ref
 // RevokeTokenFamily revokes all tokens in a token family
 func (s *RefreshTokenService) RevokeTokenFamily(familyID string) error {
 	if familyID == "" {
-		return config.NewInvalidRequestError("family_id is required")
+		return utils.NewInvalidRequestError("family_id is required")
 	}
 
 	// This would require a new DB method to get all tokens by family ID
 	// tokens, err := s.db.GetRefreshTokensByFamily(familyID)
 	// if err != nil {
-	// 	return config.NewInvalidRequestError("failed to get tokens by family")
+	// 	return utils.NewInvalidRequestError("failed to get tokens by family")
 	// }
 
 	// for _, token := range tokens {
@@ -215,5 +215,5 @@ func (s *RefreshTokenService) RevokeTokenFamily(familyID string) error {
 	// 	s.db.UpdateRefreshToken(&token)
 	// }
 
-	return config.NewInvalidRequestError("token family revocation not fully implemented - add GetRefreshTokensByFamily to DB interface")
+	return utils.NewInvalidRequestError("token family revocation not fully implemented - add GetRefreshTokensByFamily to DB interface")
 }

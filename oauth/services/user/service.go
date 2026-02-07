@@ -3,8 +3,8 @@ package user
 import (
 	"github.com/PQAuth/pqauth-core/cryptography"
 	"github.com/PQAuth/pqauth-core/models"
-	"github.com/PQAuth/pqauth-core/oauth/config"
-	"github.com/PQAuth/pqauth-core/utils/storage/interfaces"
+	"github.com/PQAuth/pqauth-svr-core/utils"
+	"github.com/PQAuth/pqauth-svr-core/utils/storage/interfaces"
 )
 
 // IUserService defines the interface for user management operations
@@ -39,16 +39,16 @@ func NewUserService(database interfaces.IPersistentDB, hasher cryptography.Hashe
 // AuthenticateUser validates user credentials and returns the user
 func (s *UserService) AuthenticateUser(username, password string) (*models.User, error) {
 	if username == "" || password == "" {
-		return nil, config.NewAccessDeniedError("invalid credentials")
+		return nil, utils.NewAccessDeniedError("invalid credentials")
 	}
 
 	user, err := s.db.GetUserByUsername(username)
 	if err != nil {
-		return nil, config.NewAccessDeniedError("invalid credentials")
+		return nil, utils.NewAccessDeniedError("invalid credentials")
 	}
 
 	if !s.ValidatePassword(user, password) {
-		return nil, config.NewAccessDeniedError("invalid credentials")
+		return nil, utils.NewAccessDeniedError("invalid credentials")
 	}
 
 	return user, nil
@@ -57,12 +57,12 @@ func (s *UserService) AuthenticateUser(username, password string) (*models.User,
 // GetUser retrieves a user by ID
 func (s *UserService) GetUser(userID string) (*models.User, error) {
 	if userID == "" {
-		return nil, config.NewInvalidRequestError("user_id is required")
+		return nil, utils.NewInvalidRequestError("user_id is required")
 	}
 
 	user, err := s.db.GetUser(userID)
 	if err != nil {
-		return nil, config.NewInvalidRequestError("user not found")
+		return nil, utils.NewInvalidRequestError("user not found")
 	}
 
 	return user, nil
@@ -71,12 +71,12 @@ func (s *UserService) GetUser(userID string) (*models.User, error) {
 // GetUserByUsername retrieves a user by username
 func (s *UserService) GetUserByUsername(username string) (*models.User, error) {
 	if username == "" {
-		return nil, config.NewInvalidRequestError("username is required")
+		return nil, utils.NewInvalidRequestError("username is required")
 	}
 
 	user, err := s.db.GetUserByUsername(username)
 	if err != nil {
-		return nil, config.NewInvalidRequestError("user not found")
+		return nil, utils.NewInvalidRequestError("user not found")
 	}
 
 	return user, nil
