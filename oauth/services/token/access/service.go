@@ -1,6 +1,7 @@
 package access
 
 import (
+	"fmt"
 	"strings"
 	"time"
 
@@ -87,13 +88,13 @@ func (s *AccessTokenService) GenerateAccessToken(
 	if len(s.config.Audience) > 0 {
 		options.Audience = s.config.Audience
 	}
-
+	fmt.Printf("Generating access token with payload: %+v and options: %+v\n", payload, options)
 	// Sign JWT token
 	tokenString, err := s.jwt.Sign(payload, signingKey, options)
 	if err != nil {
 		return nil, &AccessTokenError{
 			Code:        "server_error",
-			Description: "failed to generate access token",
+			Description: fmt.Sprintf("failed to generate access token: %v", err),
 		}
 	}
 

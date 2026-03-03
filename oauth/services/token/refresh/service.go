@@ -94,6 +94,7 @@ func (s *RefreshTokenService) GenerateRefreshToken(clientID, userID string, scop
 		Revoked:   false,
 	}
 
+	// Store refresh token in database
 	if err := s.db.StoreRefreshToken(refreshToken); err != nil {
 		return nil, utils.NewInvalidRequestError("failed to store refresh token")
 	}
@@ -107,21 +108,25 @@ func (s *RefreshTokenService) ValidateRefreshToken(tokenID string) (*models.Refr
 		return nil, utils.NewInvalidTokenError("token_id is required")
 	}
 
+	// Retrieve refresh token
 	refreshToken, err := s.db.GetRefreshToken(tokenID)
 	if err != nil {
-		return nil, utils.NewInvalidGrantError("refresh token not found")
+		return nil, utils.NewInvalidTokenError("refresh token not found")
 	}
 
+	// Check if token is revoked
 	if refreshToken.Revoked {
-		// Reuse detected — revoke entire family to protect the user
+		// If token reuse is detected and RevokeTokenFamily is enabled
 		if s.config.RevokeTokenFamily {
+			// Revoke entire token family
 			s.RevokeTokenFamily(refreshToken.FamilyId)
 		}
-		return nil, utils.NewInvalidGrantError("refresh token has been revoked")
+		return nil, utils.NewInvalidTokenError("refresh token has been revoked")
 	}
 
+	// Check if token is expired
 	if time.Now().After(refreshToken.ExpiresAt) {
-		return nil, utils.NewExpiredTokenError("refresh token has expired")
+		return nil, utils.NewInvalidTokenError("refresh token has expired")
 	}
 
 	return refreshToken, nil
@@ -133,11 +138,13 @@ func (s *RefreshTokenService) RevokeRefreshToken(tokenID string) error {
 		return utils.NewInvalidTokenError("token_id is required")
 	}
 
+	// Retrieve token
 	refreshToken, err := s.db.GetRefreshToken(tokenID)
 	if err != nil {
-		return utils.NewInvalidGrantError("refresh token not found")
+		return utils.NewInvalidTokenError("refresh token not found")
 	}
 
+	// Mark as revoked
 	refreshToken.Revoked = true
 	if err := s.db.UpdateRefreshToken(refreshToken); err != nil {
 		return utils.NewInvalidRequestError("failed to revoke refresh token")
@@ -171,6 +178,7 @@ func (s *RefreshTokenService) RotateRefreshToken(oldTokenID string) (*models.Ref
 		Revoked:   false,
 	}
 
+	// Store new token
 	if err := s.db.StoreRefreshToken(newToken); err != nil {
 		return nil, utils.NewInvalidRequestError("failed to store new refresh token")
 	}
@@ -189,14 +197,16 @@ func (s *RefreshTokenService) RevokeTokenFamily(familyID string) error {
 		return utils.NewInvalidRequestError("family_id is required")
 	}
 
+	// Get all tokens in the family
 	tokens, err := s.db.GetRefreshTokensByFamily(familyID)
 	if err != nil {
 		return utils.NewInvalidRequestError("failed to get tokens by family")
 	}
 
-	for i := range tokens {
-		tokens[i].Revoked = true
-		s.db.UpdateRefreshToken(&tokens[i])
+	// Revoke each token in the family
+	for _, token := range tokens {
+		token.Revoked = true
+		s.db.UpdateRefreshToken(token)
 	}
 
 	return nil
