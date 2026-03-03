@@ -179,11 +179,7 @@ func (h *OauthHandler) TokenEndpoint(params *models.TokenRequestParams) (map[str
 		return h.handleAuthorizationCodeGrant(params)
 	}
 
-	// Handle refresh token grant (if implemented)
-	return nil, &utils.OAuthError{
-		Code:        utils.ErrorUnsupportedGrantType,
-		Description: "refresh_token grant not yet implemented",
-	}
+	return h.handleRefreshTokenGrant(params)
 }
 
 // handleAuthorizationCodeGrant handles the authorization code grant flow
@@ -248,6 +244,60 @@ func (h *OauthHandler) handleAuthorizationCodeGrant(params *models.TokenRequestP
 		if err == nil {
 			response["refresh_token"] = refreshToken.TokenId
 		}
+	}
+
+	return response, nil
+}
+
+// handleRefreshTokenGrant handles the refresh token grant flow
+func (h *OauthHandler) handleRefreshTokenGrant(params *models.TokenRequestParams) (map[string]any, error) {
+	if params.RefreshToken == "" {
+		return nil, utils.NewInvalidRequestError("refresh_token is required")
+	}
+
+	if params.ClientID == "" {
+		return nil, utils.NewInvalidRequestError("client_id is required")
+	}
+
+	// Validate client
+	if _, err := h.clientService.ValidateClient(params.ClientID, ""); err != nil {
+		return nil, err
+	}
+
+	// Validate and rotate refresh token
+	newRefreshToken, err := h.refreshTokenService.RotateRefreshToken(params.RefreshToken)
+	if err != nil {
+		return nil, err
+	}
+
+	// Ensure the refresh token belongs to this client
+	if newRefreshToken.ClientID != params.ClientID {
+		return nil, utils.NewInvalidGrantError("refresh token was not issued to this client")
+	}
+
+	// Get default signing key from config
+	defaultKey := h.config.GetDefaultSigningKey()
+	if defaultKey == nil {
+		return nil, utils.NewInvalidRequestError("no signing key configured")
+	}
+
+	// Issue new access token using the refresh token's claims
+	accessToken, err := h.accessTokenService.GenerateAccessToken(
+		newRefreshToken.ClientID,
+		newRefreshToken.UserID,
+		newRefreshToken.Scope,
+		defaultKey.Key,
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	response := map[string]any{
+		"access_token":  accessToken.Token,
+		"token_type":    accessToken.TokenType,
+		"expires_in":    accessToken.ExpiresIn,
+		"scope":         strings.Join(accessToken.Scope, " "),
+		"refresh_token": newRefreshToken.TokenId,
 	}
 
 	return response, nil

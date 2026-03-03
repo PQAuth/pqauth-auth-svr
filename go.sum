@@ -1,7 +1,13 @@
 github.com/PQAuth/pqauth-core v0.0.0-20260207035645-5b54ea368665 h1:0olFeVvht+Fknjl541corc+Wd8tqtKqz8HgPohPVb78=
 github.com/PQAuth/pqauth-core v0.0.0-20260207035645-5b54ea368665/go.mod h1:JLMAT0zH3KD4vRwBerEVq/En2Tdbu4nTfVdJDbkap0s=
-github.com/PQAuth/pqauth-svr-core v0.0.0-20260302114435-39e9502e48e1 h1:pgaRb/v2hm/PiMDhrJOgGO9ZtifMCf65gGFyLdPJcD0=
-github.com/PQAuth/pqauth-svr-core v0.0.0-20260302114435-39e9502e48e1/go.mod h1:bXTIO3PbVrKcRoSVhtJufqSE6vH+CtrCcgh5rYgGZyw=
+github.com/PQAuth/pqauth-core v0.0.0-20260303101015-acbc3d999885 h1:6GwdFk7c/kUOLWEkNhyD3pz1d0whbEza6IH5VF3crb4=
+github.com/PQAuth/pqauth-core v0.0.0-20260303101015-acbc3d999885/go.mod h1:JLMAT0zH3KD4vRwBerEVq/En2Tdbu4nTfVdJDbkap0s=
+github.com/PQAuth/pqauth-svr-core v0.0.0-20260207034743-15c9a90ad14f h1:7oU6G91aNJraFMl8RYns8XqQralShCxZ2UqhEPstJtk=
+github.com/PQAuth/pqauth-svr-core v0.0.0-20260207034743-15c9a90ad14f/go.mod h1:MSAHsoJ3wDKwpAY+khWKNzlqTXeIs6Ro3tFWASkdeHw=
+github.com/PQAuth/pqauth-svr-core v0.0.0-20260207035823-92b1a5e4194a h1:ciT2D0YdAac3RfJScpmFW1def8nV2RIltY3zmNLCh9I=
+github.com/PQAuth/pqauth-svr-core v0.0.0-20260207035823-92b1a5e4194a/go.mod h1:bXTIO3PbVrKcRoSVhtJufqSE6vH+CtrCcgh5rYgGZyw=
+github.com/PQAuth/pqauth-svr-core v0.0.0-20260303102817-34ccb0b27d23 h1:w1XqlCIbwkV1ajnzjnG1hDD64DQO83QilG+NVWnr1oI=
+github.com/PQAuth/pqauth-svr-core v0.0.0-20260303102817-34ccb0b27d23/go.mod h1:FiBUSqBiX6h7VM1K4EmD7DqSOCqlkzdsS0XGn/q1Qqs=
 github.com/cloudflare/circl v1.6.2 h1:hL7VBpHHKzrV5WTfHCaBsgx/HGbBYlgrwvNXEVDYYsQ=
 github.com/cloudflare/circl v1.6.2/go.mod h1:2eXP6Qfat4O/Yhh8BznvKnJ+uzEoTQ6jVKJRn81BiS4=
 github.com/kasperdi/SPHINCSPLUS-golang v0.0.0-20231223193046-84468b93f7e9 h1:G8fshCtNb60L5IM2tuYD81uh6YQFqJ78MAGUCMks7Bg=

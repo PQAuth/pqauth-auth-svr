@@ -71,13 +71,11 @@ func NewRefreshTokenService(
 
 // GenerateRefreshToken creates a new refresh token
 func (s *RefreshTokenService) GenerateRefreshToken(clientID, userID string, scope []string) (*models.RefreshToken, error) {
-	// Generate token ID
 	tokenID, err := s.crypto.GenerateRandomString(s.config.TokenIDLength)
 	if err != nil {
 		return nil, utils.NewInvalidRequestError("failed to generate refresh token")
 	}
 
-	// Generate family ID (for token rotation tracking)
 	familyID, err := s.crypto.GenerateRandomString(s.config.TokenIDLength)
 	if err != nil {
 		return nil, utils.NewInvalidRequestError("failed to generate family ID")
@@ -157,13 +155,11 @@ func (s *RefreshTokenService) RevokeRefreshToken(tokenID string) error {
 
 // RotateRefreshToken creates a new refresh token and revokes the old one
 func (s *RefreshTokenService) RotateRefreshToken(oldTokenID string) (*models.RefreshToken, error) {
-	// Validate old token
 	oldToken, err := s.ValidateRefreshToken(oldTokenID)
 	if err != nil {
 		return nil, err
 	}
 
-	// Generate new token ID
 	newTokenID, err := s.crypto.GenerateRandomString(s.config.TokenIDLength)
 	if err != nil {
 		return nil, utils.NewInvalidRequestError("failed to generate new refresh token")
@@ -172,7 +168,7 @@ func (s *RefreshTokenService) RotateRefreshToken(oldTokenID string) (*models.Ref
 	now := time.Now()
 	newToken := &models.RefreshToken{
 		TokenId:   newTokenID,
-		FamilyId:  oldToken.FamilyId, // Keep same family ID
+		FamilyId:  oldToken.FamilyId, // Keep same family ID for reuse detection
 		TokenType: "refresh_token",
 		Scope:     oldToken.Scope,
 		ClientID:  oldToken.ClientID,
@@ -187,8 +183,8 @@ func (s *RefreshTokenService) RotateRefreshToken(oldTokenID string) (*models.Ref
 		return nil, utils.NewInvalidRequestError("failed to store new refresh token")
 	}
 
-	// Revoke old token if configured
 	if s.config.RevokeOldToken {
+		// Best-effort — new token is already stored so don't fail the rotation
 		s.RevokeRefreshToken(oldTokenID)
 	}
 
