@@ -4,7 +4,7 @@ go 1.25.1
 
 require (
 	github.com/PQAuth/pqauth-core v0.0.0-20260207035645-5b54ea368665
-	github.com/PQAuth/pqauth-svr-core v0.0.0-20260207035823-92b1a5e4194a
+	github.com/PQAuth/pqauth-svr-core v0.0.0-20260302114435-39e9502e48e1
 )
 
 require (
