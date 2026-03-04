@@ -7,6 +7,11 @@ require (
 	github.com/PQAuth/pqauth-svr-core v0.0.0-20260303102817-34ccb0b27d23
 )
 
+replace (
+	github.com/PQAuth/pqauth-core => ../pqauth-core
+	github.com/PQAuth/pqauth-svr-core => ../pqauth-svr-core
+)
+
 require (
 	github.com/cloudflare/circl v1.6.2 // indirect
 	github.com/kasperdi/SPHINCSPLUS-golang v0.0.0-20231223193046-84468b93f7e9 // indirect
