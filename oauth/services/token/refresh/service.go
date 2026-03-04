@@ -172,7 +172,7 @@ func (s *RefreshTokenService) RotateRefreshToken(oldTokenID, clientID string) (*
 		return nil, utils.NewInvalidRequestError("client_id is required for token rotation")
 	}
 
-	// Validate client binding before touching any state (RFC 6749 §6).
+	// Validate client binding before touching any state (RFC 6749 - 6).
 	// This check must happen before any mutation so a stolen token cannot be
 	// rotated by a different client, causing the legitimate owner's session to
 	// be revoked (DoS via refresh token reuse).

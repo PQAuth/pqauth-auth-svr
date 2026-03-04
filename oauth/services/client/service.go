@@ -11,7 +11,7 @@ import (
 	"github.com/PQAuth/pqauth-svr-core/utils/storage/interfaces"
 )
 
-// Token endpoint authentication methods (RFC 7591 §2, RFC 7523 §2.2).
+// Token endpoint authentication methods (RFC 7591 - 2, RFC 7523 - 2.2).
 const (
 	// AuthMethodNone is used by public clients that authenticate without credentials.
 	AuthMethodNone = "none"
@@ -22,10 +22,10 @@ const (
 	// AuthMethodClientSecretBasic sends credentials as an HTTP Basic Authorization header.
 	AuthMethodClientSecretBasic = "client_secret_basic"
 
-	// AuthMethodClientSecretJWT uses an HMAC-signed JWT assertion (RFC 7523 §2.2).
+	// AuthMethodClientSecretJWT uses an HMAC-signed JWT assertion (RFC 7523 - 2.2).
 	AuthMethodClientSecretJWT = "client_secret_jwt"
 
-	// AuthMethodPrivateKeyJWT uses an asymmetric-signed JWT assertion (RFC 7523 §2.2).
+	// AuthMethodPrivateKeyJWT uses an asymmetric-signed JWT assertion (RFC 7523 - 2.2).
 	AuthMethodPrivateKeyJWT = "private_key_jwt"
 )
 
@@ -37,7 +37,7 @@ type IClientService interface {
 	ValidateClient(clientID, clientSecret string) (*models.Client, error)
 
 	// ValidateClientWithMethod validates client credentials AND enforces the
-	// token_endpoint_auth_method registered for the client (RFC 7591 §2).
+	// token_endpoint_auth_method registered for the client (RFC 7591 - 2).
 	//
 	// usedMethod is the authentication method the caller determined was used
 	// (e.g. AuthMethodClientSecretBasic, AuthMethodClientSecretPost, AuthMethodNone).
@@ -80,7 +80,7 @@ func (s *ClientService) ValidateClient(clientID, clientSecret string) (*models.C
 	if err != nil {
 		// Use the same error message as a wrong-secret failure so that an attacker
 		// cannot enumerate registered client IDs by comparing responses (error oracle /
-		// OWASP ASVS §2.5.1). Timing is already equal because ConstantTimeCompare is
+		// OWASP ASVS - 2.5.1). Timing is already equal because ConstantTimeCompare is
 		// used for the secret check path below.
 		return nil, utils.NewInvalidClientError("invalid client credentials")
 	}
@@ -94,7 +94,7 @@ func (s *ClientService) ValidateClient(clientID, clientSecret string) (*models.C
 	}
 
 	// Confidential clients require client_secret.
-	// Use constant-time comparison (RFC 6749 §10.6, timing attack mitigation).
+	// Use constant-time comparison (RFC 6749 - 10.6, timing attack mitigation).
 	if subtle.ConstantTimeCompare([]byte(client.Secret), []byte(clientSecret)) != 1 {
 		return nil, utils.NewInvalidClientError("invalid client credentials")
 	}
@@ -103,7 +103,7 @@ func (s *ClientService) ValidateClient(clientID, clientSecret string) (*models.C
 }
 
 // ValidateClientWithMethod validates a client's credentials AND enforces the registered
-// token_endpoint_auth_method (RFC 7591 §2).
+// token_endpoint_auth_method (RFC 7591 - 2).
 //
 // If the client has no TokenEndpointAuthMethod configured, the check is skipped and
 // any valid credential is accepted (open policy for backward compatibility).
@@ -191,7 +191,7 @@ func (s *ClientService) GetClient(clientID string) (*models.Client, error) {
 }
 
 // ValidateRedirectURI validates if the redirect URI is allowed for the client.
-// RFC 6749 §3.1.2.1 requires EXACT matching of redirect URIs. Wildcard or prefix
+// RFC 6749 - 3.1.2.1 requires EXACT matching of redirect URIs. Wildcard or prefix
 // matching is intentionally not supported — it creates open redirect vulnerabilities.
 // Developers must register each redirect URI (including port variations) explicitly.
 func (s *ClientService) ValidateRedirectURI(client *models.Client, redirectURI string) bool {
@@ -214,13 +214,13 @@ func (s *ClientService) IsPublicClient(client *models.Client) bool {
 }
 
 // ParseBasicAuthCredentials extracts OAuth client credentials from an HTTP Basic
-// Authorization header (RFC 6749 §2.3.1).
+// Authorization header (RFC 6749 - 2.3.1).
 //
 // The Authorization header value must be:
 //
 //	"Basic <base64(client_id:client_secret)>"
 //
-// Both values are percent-decoded after base64 decoding per RFC 6749 §2.3.1.
+// Both values are percent-decoded after base64 decoding per RFC 6749 - 2.3.1.
 // Returns (clientID, secret, true) on success, or ("", "", false) if the header
 // is absent, malformed, or uses a scheme other than Basic.
 //
@@ -243,7 +243,7 @@ func ParseBasicAuthCredentials(authHeader string) (clientID, secret string, ok b
 	}
 
 	// The decoded value is "client_id:client_secret".
-	// The client_id MUST NOT contain a colon (RFC 6749 §2.3.1), but the
+	// The client_id MUST NOT contain a colon (RFC 6749 - 2.3.1), but the
 	// secret may, so split on the first colon only.
 	idx := strings.IndexByte(string(decoded), ':')
 	if idx < 0 {
@@ -260,7 +260,7 @@ func ParseBasicAuthCredentials(authHeader string) (clientID, secret string, ok b
 	return id, pw, true
 }
 
-// percentDecode replaces percent-encoded sequences (%XX) per RFC 6749 §2.3.1.
+// percentDecode replaces percent-encoded sequences (%XX) per RFC 6749 - 2.3.1.
 // Invalid escape sequences are passed through unchanged.
 func percentDecode(s string) string {
 	if !strings.ContainsRune(s, '%') {

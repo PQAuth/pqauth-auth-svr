@@ -169,7 +169,7 @@ func (s *DeviceService) PollDeviceToken(deviceCode string, clientID string) (*mo
 	}
 
 	// Check if user denied — return immediately without enforcing polling interval
-	// (RFC 8628 §3.5: access_denied is a terminal state, not a polling variant).
+	// (RFC 8628 - 3.5: access_denied is a terminal state, not a polling variant).
 	if dc.Denied {
 		return nil, utils.NewAccessDeniedError("user denied the authorization request")
 	}
@@ -182,7 +182,7 @@ func (s *DeviceService) PollDeviceToken(deviceCode string, clientID string) (*mo
 	}
 
 	// Authorization is still pending. Enforce the minimum polling interval now
-	// (RFC 8628 §3.5). If the client is polling too fast, return slow_down;
+	// (RFC 8628 - 3.5). If the client is polling too fast, return slow_down;
 	// otherwise update the last-poll timestamp and return authorization_pending.
 	if err := s.checkAndUpdatePollInterval(deviceCode); err != nil {
 		return nil, err // slow_down
@@ -297,7 +297,7 @@ func (s *DeviceService) RevokeDeviceCode(deviceCode string) error {
 	return nil
 }
 
-// checkAndUpdatePollInterval enforces the minimum polling interval (RFC 8628 §3.5).
+// checkAndUpdatePollInterval enforces the minimum polling interval (RFC 8628 - 3.5).
 // The last poll time is tracked in the cache under key "device_poll:<deviceCode>".
 func (s *DeviceService) checkAndUpdatePollInterval(deviceCode string) error {
 	if s.cache == nil {

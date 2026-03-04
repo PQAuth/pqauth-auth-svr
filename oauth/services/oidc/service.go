@@ -1,4 +1,4 @@
-// Package oidc implements OpenID Connect ID Token generation (OIDC Core 1.0 §2, §3.1.3.3).
+// Package oidc implements OpenID Connect ID Token generation (OIDC Core 1.0 - 2, - 3.1.3.3).
 //
 // The IOIDCService interface provides:
 //   - GenerateIDToken: builds and signs an OIDC ID Token JWT
@@ -22,14 +22,14 @@ import (
 
 // IOIDCService defines the interface for OpenID Connect ID Token operations.
 type IOIDCService interface {
-	// GenerateIDToken creates and signs an OIDC ID Token (OIDC Core §2).
+	// GenerateIDToken creates and signs an OIDC ID Token (OIDC Core - 2).
 	//
 	// The token always includes: iss, sub, aud, exp, iat.
 	// Optional claims added when non-zero: auth_time, nonce, acr, amr, at_hash.
 	// User profile/email/phone/address claims are included based on granted scopes.
 	GenerateIDToken(params *IDTokenParams, signingKey *jwt.SigningKey) (string, error)
 
-	// ComputeAtHash computes the at_hash claim (OIDC Core §3.1.3.6).
+	// ComputeAtHash computes the at_hash claim (OIDC Core - 3.1.3.6).
 	//
 	// Algorithm: hash the access token with the algorithm family of the ID token's
 	// signing algorithm (RS256/ES256/PS256 → SHA-256, RS384 → SHA-384, RS512 → SHA-512,
@@ -48,7 +48,7 @@ type IDTokenParams struct {
 	// UserID is the sub claim — the end-user's unique identifier (REQUIRED).
 	UserID string
 
-	// Nonce is echoed back from the original authorization request (OIDC Core §3.1.2.1).
+	// Nonce is echoed back from the original authorization request (OIDC Core - 3.1.2.1).
 	// Included in the token when non-empty. Clients MUST verify this matches their request.
 	Nonce string
 
@@ -73,7 +73,7 @@ type IDTokenParams struct {
 	// May be nil if only standard claims are needed.
 	User *models.User
 
-	// AccessToken, when non-empty, triggers at_hash computation (OIDC Core §3.1.3.6).
+	// AccessToken, when non-empty, triggers at_hash computation (OIDC Core - 3.1.3.6).
 	// at_hash binds the ID token to the accompanying access token.
 	AccessToken string
 }
@@ -111,7 +111,7 @@ func (s *OIDCService) GenerateIDToken(params *IDTokenParams, signingKey *jwt.Sig
 	claims := map[string]any{}
 
 	// auth_time: time of user's last authentication (required when max_age was requested;
-	// always included here when available — OIDC Core §2).
+	// always included here when available — OIDC Core - 2).
 	if params.AuthTime > 0 {
 		claims["auth_time"] = params.AuthTime
 	}
@@ -129,7 +129,7 @@ func (s *OIDCService) GenerateIDToken(params *IDTokenParams, signingKey *jwt.Sig
 		claims["amr"] = params.AMR
 	}
 
-	// at_hash: binds the ID token to the access token (OIDC Core §3.1.3.6).
+	// at_hash: binds the ID token to the access token (OIDC Core - 3.1.3.6).
 	if params.AccessToken != "" {
 		atHash, err := s.ComputeAtHash(params.AccessToken, signingKey.Algorithm)
 		if err == nil {
@@ -155,7 +155,7 @@ func (s *OIDCService) GenerateIDToken(params *IDTokenParams, signingKey *jwt.Sig
 
 // ComputeAtHash computes the at_hash claim for the given access token and JWT algorithm.
 //
-// Per OIDC Core §3.1.3.6:
+// Per OIDC Core - 3.1.3.6:
 //  1. Hash the access token octets with the hash algorithm that corresponds to
 //     the ID token's signing algorithm (e.g. RS256 → SHA-256).
 //  2. Take the left-most half of the hash bytes.
@@ -172,7 +172,7 @@ func (s *OIDCService) ComputeAtHash(accessToken string, jwtAlgorithm string) (st
 }
 
 // hashAlgorithmForJWT maps a JWT signing algorithm to the corresponding hash function
-// used for at_hash computation (OIDC Core §3.1.3.6).
+// used for at_hash computation (OIDC Core - 3.1.3.6).
 func hashAlgorithmForJWT(jwtAlg string) string {
 	switch strings.ToUpper(jwtAlg) {
 	case "RS256", "ES256", "PS256", "HS256":
@@ -183,13 +183,13 @@ func hashAlgorithmForJWT(jwtAlg string) string {
 		return cryptography.SHA512
 	default:
 		// EdDSA, ML-DSA-44/65/87, SPHINCS+, Falcon → SHA-256 by convention.
-		// "use a hash algorithm with security strength >= the JWS algorithm" (OIDC Core §3.1.3.6).
+		// "use a hash algorithm with security strength >= the JWS algorithm" (OIDC Core - 3.1.3.6).
 		return cryptography.SHA256
 	}
 }
 
 // addUserClaims populates scope-dependent OIDC user claims into the claims map.
-// Only claims corresponding to granted scopes are included (OIDC Core §5.4).
+// Only claims corresponding to granted scopes are included (OIDC Core - 5.4).
 func addUserClaims(claims map[string]any, user *models.User, scopes []string) {
 	scopeSet := make(map[string]bool, len(scopes))
 	for _, sc := range scopes {
@@ -201,7 +201,7 @@ func addUserClaims(claims map[string]any, user *models.User, scopes []string) {
 		extra = map[string]any{}
 	}
 
-	// profile scope (OIDC Core §5.1)
+	// profile scope (OIDC Core - 5.1)
 	if scopeSet[models.ScopeProfile] {
 		maybeSet(claims, "name", extra["name"])
 		maybeSet(claims, "given_name", extra["given_name"])
@@ -224,7 +224,7 @@ func addUserClaims(claims map[string]any, user *models.User, scopes []string) {
 		maybeSet(claims, "updated_at", extra["updated_at"])
 	}
 
-	// email scope (OIDC Core §5.1)
+	// email scope (OIDC Core - 5.1)
 	if scopeSet[models.ScopeEmail] {
 		// Prefer User.Email (the canonical field) over Extra["email"]
 		if user.Email != "" {
@@ -235,13 +235,13 @@ func addUserClaims(claims map[string]any, user *models.User, scopes []string) {
 		maybeSet(claims, "email_verified", extra["email_verified"])
 	}
 
-	// phone scope (OIDC Core §5.1)
+	// phone scope (OIDC Core - 5.1)
 	if scopeSet[models.ScopePhone] {
 		maybeSet(claims, "phone_number", extra["phone_number"])
 		maybeSet(claims, "phone_number_verified", extra["phone_number_verified"])
 	}
 
-	// address scope (OIDC Core §5.1)
+	// address scope (OIDC Core - 5.1)
 	if scopeSet[models.ScopeAddress] {
 		maybeSet(claims, "address", extra["address"])
 	}

@@ -241,7 +241,7 @@ type DiscoveryEndpoints struct {
 	// RevocationEndpoint is the URL of the revocation endpoint (RFC 7009).
 	RevocationEndpoint string
 
-	// UserinfoEndpoint is the URL of the OIDC UserInfo endpoint (OIDC Core §5.3).
+	// UserinfoEndpoint is the URL of the OIDC UserInfo endpoint (OIDC Core - 5.3).
 	UserinfoEndpoint string
 
 	// DeviceAuthorizationEndpoint is the URL of the device authorization endpoint (RFC 8628).
