@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/PQAuth/pqauth-auth-svr/oauth/config"
+	"github.com/PQAuth/pqauth-core/cryptography"
 	"github.com/PQAuth/pqauth-core/models"
 	"github.com/PQAuth/pqauth-svr-core/utils"
 	"github.com/PQAuth/pqauth-svr-core/utils/storage/interfaces"
@@ -93,13 +94,9 @@ func (s *ClientService) ValidateClient(clientID, clientSecret string) (*models.C
 		return nil, utils.NewInvalidClientError("public clients are not allowed")
 	}
 
-	// Confidential clients require client_secret.
-	// Use constant-time comparison (RFC 6749 - 10.6, timing attack mitigation).
-	if subtle.ConstantTimeCompare([]byte(client.Secret), []byte(clientSecret)) != 1 {
-		return nil, utils.NewInvalidClientError("invalid client credentials")
-	}
-
-	return client, nil
+	// Delegate to validateSecret, which hashes the provided secret before
+	// performing the constant-time comparison (RFC 6749 §10.6).
+	return s.validateSecret(client, clientSecret)
 }
 
 // ValidateClientWithMethod validates a client's credentials AND enforces the registered
@@ -161,8 +158,8 @@ func (s *ClientService) ValidateClientWithMethod(clientID, clientSecret, usedMet
 	}
 }
 
-// validateSecret performs a constant-time comparison of the client's registered
-// secret against the provided secret.
+// validateSecret hashes the provided secret with SHA-512 (matching the algorithm
+// used at registration) and performs a constant-time comparison against the stored hash.
 func (s *ClientService) validateSecret(client *models.Client, providedSecret string) (*models.Client, error) {
 	if s.IsPublicClient(client) {
 		if s.config.AllowPublicClients {
@@ -170,7 +167,17 @@ func (s *ClientService) validateSecret(client *models.Client, providedSecret str
 		}
 		return nil, utils.NewInvalidClientError("public clients are not allowed")
 	}
-	if subtle.ConstantTimeCompare([]byte(client.Secret), []byte(providedSecret)) != 1 {
+
+	// Secrets are stored as SHA-512 hashes (base64url, no padding).
+	// Hash the incoming plaintext with the same algorithm before comparing.
+	hasher := &cryptography.DefaultHasher{}
+	hashedProvided, err := hasher.HashString(providedSecret, cryptography.SHA512)
+	if err != nil {
+		// Treat internal errors as auth failures to avoid leaking information.
+		return nil, utils.NewInvalidClientError("invalid client credentials")
+	}
+
+	if subtle.ConstantTimeCompare([]byte(client.Secret), []byte(hashedProvided)) != 1 {
 		return nil, utils.NewInvalidClientError("invalid client credentials")
 	}
 	return client, nil
