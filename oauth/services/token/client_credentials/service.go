@@ -1,4 +1,4 @@
-// Package client_credentials implements the OAuth 2.0 Client Credentials Grant (RFC 6749 §4.4).
+// Package client_credentials implements the OAuth 2.0 Client Credentials Grant (RFC 6749 - 4.4).
 // This grant type is used for machine-to-machine (M2M) authentication where no user is involved.
 package client_credentials
 

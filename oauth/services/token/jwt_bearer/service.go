@@ -1,4 +1,4 @@
-// Package jwt_bearer implements the OAuth 2.0 JWT Bearer Grant (RFC 7523 §2.1).
+// Package jwt_bearer implements the OAuth 2.0 JWT Bearer Grant (RFC 7523 - 2.1).
 // A client presents a signed JWT assertion to obtain an access token.
 // Two sub-cases are supported:
 //   - Client acting as itself (iss == sub): analogous to client credentials
@@ -66,7 +66,7 @@ func NewJWTBearerService(jwtHelper jwt.JWTHelper, jwksManager jwt.JWKSManager, c
 	}
 }
 
-// ValidateAssertion validates a JWT bearer assertion (RFC 7523 §3).
+// ValidateAssertion validates a JWT bearer assertion (RFC 7523 - 3).
 // It verifies the signature using JWKS, checks standard claims, and returns
 // parsed claims for the caller to use when issuing an access token.
 func (s *JWTBearerService) ValidateAssertion(assertion string, expectedAudience []string) (*JWTBearerClaims, error) {

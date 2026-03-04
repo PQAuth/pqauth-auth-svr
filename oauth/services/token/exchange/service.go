@@ -22,7 +22,7 @@ import (
 	"github.com/PQAuth/pqauth-auth-svr/oauth/services/token/access"
 )
 
-// Standard token type URNs (RFC 8693 §3)
+// Standard token type URNs (RFC 8693 - 3)
 const (
 	TokenTypeAccessToken  = "urn:ietf:params:oauth:token-type:access_token"
 	TokenTypeRefreshToken = "urn:ietf:params:oauth:token-type:refresh_token"

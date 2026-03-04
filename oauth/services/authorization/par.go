@@ -132,7 +132,7 @@ func (s *PARService) ResolvePushedRequest(requestURI string, clientID string) (*
 		return nil, utils.NewInvalidRequestError("request_uri has expired")
 	}
 
-	// Enforce single-use (RFC 9126 §2.2)
+	// Enforce single-use (RFC 9126 - 2.2)
 	if req.Used {
 		return nil, utils.NewInvalidRequestError("request_uri has already been used")
 	}

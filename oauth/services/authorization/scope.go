@@ -8,7 +8,7 @@ import (
 )
 
 // IScopeService defines the interface for scope validation and management.
-// Scope validation is a core OAuth 2.0 concern (RFC 6749 §3.3): the authorization
+// Scope validation is a core OAuth 2.0 concern (RFC 6749 - 3.3): the authorization
 // server MUST validate that the requested scopes are within those registered for
 // the client. Application code may extend this with user-consent logic.
 type IScopeService interface {

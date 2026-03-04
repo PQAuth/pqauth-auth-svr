@@ -7,7 +7,7 @@ import (
 	"github.com/PQAuth/pqauth-svr-core/utils"
 )
 
-// IUserInfoService defines the interface for the OpenID Connect UserInfo endpoint (OIDC Core §5.3).
+// IUserInfoService defines the interface for the OpenID Connect UserInfo endpoint (OIDC Core - 5.3).
 // Implementations are responsible for mapping application user data into the standard OIDC
 // claim set. The mapping logic is intentionally left to the implementer — the SDK provides
 // the contract and a default implementation that reads from User.Extra fields.
@@ -31,7 +31,7 @@ func NewUserInfoService() *UserInfoService {
 }
 
 // GetUserInfo builds an OIDC UserInfoResponse from a User record.
-// Only claims within the granted scopes are populated (OIDC Core §5.4).
+// Only claims within the granted scopes are populated (OIDC Core - 5.4).
 func (s *UserInfoService) GetUserInfo(user *models.User, grantedScopes []string) (*models.UserInfoResponse, error) {
 	if user == nil {
 		return nil, utils.NewInvalidRequestError("user is required")
@@ -42,7 +42,7 @@ func (s *UserInfoService) GetUserInfo(user *models.User, grantedScopes []string)
 		scopeSet[strings.TrimSpace(sc)] = struct{}{}
 	}
 
-	// "sub" is always required (OIDC Core §5.3)
+	// "sub" is always required (OIDC Core - 5.3)
 	resp := &models.UserInfoResponse{
 		Subject: user.ID,
 	}

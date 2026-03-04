@@ -168,22 +168,27 @@ func (s *DeviceService) PollDeviceToken(deviceCode string, clientID string) (*mo
 		return nil, utils.NewInvalidGrantError("device code has already been used")
 	}
 
-	// Check if user denied
+	// Check if user denied — return immediately without enforcing polling interval
+	// (RFC 8628 §3.5: access_denied is a terminal state, not a polling variant).
 	if dc.Denied {
 		return nil, utils.NewAccessDeniedError("user denied the authorization request")
 	}
 
-	// Enforce polling interval using cache
+	// If the user has already authorized the device, return the code immediately.
+	// Do NOT enforce the polling interval here — the client must get their token
+	// regardless of how fast they are polling at this point.
+	if dc.Authorized {
+		return dc, nil
+	}
+
+	// Authorization is still pending. Enforce the minimum polling interval now
+	// (RFC 8628 §3.5). If the client is polling too fast, return slow_down;
+	// otherwise update the last-poll timestamp and return authorization_pending.
 	if err := s.checkAndUpdatePollInterval(deviceCode); err != nil {
-		return nil, err
+		return nil, err // slow_down
 	}
 
-	// Still waiting for user
-	if !dc.Authorized {
-		return nil, utils.NewAuthorizationPendingError("authorization pending")
-	}
-
-	return dc, nil
+	return nil, utils.NewAuthorizationPendingError("authorization pending")
 }
 
 // ValidateUserCode looks up and returns the pending device authorization for a given user code.

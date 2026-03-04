@@ -57,7 +57,7 @@ type OAuthConfig struct {
 	DeviceUserCodeLength int           // Length of user-facing code. Default: 8
 	VerificationURI      string        // URI where user completes device authorization
 
-	// JWT Bearer Grant (RFC 7523 §2.1)
+	// JWT Bearer Grant (RFC 7523 - 2.1)
 	AllowJWTBearerGrant bool     // Enable the JWT bearer grant type
 	JWTBearerAudience   []string // Expected audience in incoming bearer JWTs (defaults to Issuer)
 
@@ -220,6 +220,38 @@ func (c *OAuthConfig) GetSigningKeyByAlgorithm(algorithm string) *JWTKeyConfig {
 		}
 	}
 	return nil
+}
+
+// DiscoveryEndpoints holds the URL paths for each OAuth/OIDC endpoint.
+// Pass an instance to OauthHandler.DiscoveryEndpoint() to generate the server metadata document.
+// Leave a field empty to omit the corresponding entry from the discovery document.
+type DiscoveryEndpoints struct {
+	// AuthorizationEndpoint is the URL of the authorization endpoint (e.g. "/oauth2/authorize").
+	AuthorizationEndpoint string
+
+	// TokenEndpoint is the URL of the token endpoint (e.g. "/oauth2/token").
+	TokenEndpoint string
+
+	// JwksEndpoint is the URL of the JWKS endpoint (e.g. "/oauth2/jwks").
+	JwksEndpoint string
+
+	// IntrospectionEndpoint is the URL of the introspection endpoint (RFC 7662).
+	IntrospectionEndpoint string
+
+	// RevocationEndpoint is the URL of the revocation endpoint (RFC 7009).
+	RevocationEndpoint string
+
+	// UserinfoEndpoint is the URL of the OIDC UserInfo endpoint (OIDC Core §5.3).
+	UserinfoEndpoint string
+
+	// DeviceAuthorizationEndpoint is the URL of the device authorization endpoint (RFC 8628).
+	DeviceAuthorizationEndpoint string
+
+	// RegistrationEndpoint is the URL of the dynamic client registration endpoint (RFC 7591).
+	RegistrationEndpoint string
+
+	// PushedAuthorizationEndpoint is the URL of the PAR endpoint (RFC 9126).
+	PushedAuthorizationEndpoint string
 }
 
 // AddSigningKey adds a new signing key to the configuration
