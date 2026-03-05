@@ -20,8 +20,10 @@ type IRefreshTokenService interface {
 	// RevokeRefreshToken revokes a refresh token
 	RevokeRefreshToken(tokenID string) error
 
-	// RotateRefreshToken creates a new refresh token and revokes the old one
-	RotateRefreshToken(oldTokenID string) (*models.RefreshToken, error)
+	// RotateRefreshToken creates a new refresh token and revokes the old one.
+	// clientID must be the ID of the client making the request; the token is
+	// rejected before any mutation if it was not issued to that client (RFC 6749 - 6).
+	RotateRefreshToken(oldTokenID, clientID string) (*models.RefreshToken, error)
 
 	// RevokeTokenFamily revokes all tokens in a token family (for security breach)
 	RevokeTokenFamily(familyID string) error
@@ -153,11 +155,29 @@ func (s *RefreshTokenService) RevokeRefreshToken(tokenID string) error {
 	return nil
 }
 
-// RotateRefreshToken creates a new refresh token and revokes the old one
-func (s *RefreshTokenService) RotateRefreshToken(oldTokenID string) (*models.RefreshToken, error) {
+// RotateRefreshToken creates a new refresh token and revokes the old one.
+// The clientID parameter is validated against the token's stored client BEFORE
+// any mutation occurs, preventing a DoS where a stolen token is rotated by a
+// different client, revoking the legitimate owner's token (RFC 6749 - 6).
+func (s *RefreshTokenService) RotateRefreshToken(oldTokenID, clientID string) (*models.RefreshToken, error) {
 	oldToken, err := s.ValidateRefreshToken(oldTokenID)
 	if err != nil {
 		return nil, err
+	}
+
+	// Require a non-empty clientID — callers must always identify which client is
+	// presenting the token. Allowing an empty clientID would silently skip the
+	// binding check below, letting any caller rotate a token it does not own.
+	if clientID == "" {
+		return nil, utils.NewInvalidRequestError("client_id is required for token rotation")
+	}
+
+	// Validate client binding before touching any state (RFC 6749 - 6).
+	// This check must happen before any mutation so a stolen token cannot be
+	// rotated by a different client, causing the legitimate owner's session to
+	// be revoked (DoS via refresh token reuse).
+	if oldToken.ClientID != clientID {
+		return nil, utils.NewInvalidGrantError("refresh token was not issued to this client")
 	}
 
 	newTokenID, err := s.crypto.GenerateRandomString(s.config.TokenIDLength)
@@ -203,10 +223,18 @@ func (s *RefreshTokenService) RevokeTokenFamily(familyID string) error {
 		return utils.NewInvalidRequestError("failed to get tokens by family")
 	}
 
-	// Revoke each token in the family
+	// Revoke each token in the family; collect errors so partial failures are
+	// visible to the caller rather than silently left in an inconsistent state.
+	var firstErr error
 	for _, token := range tokens {
 		token.Revoked = true
-		s.db.UpdateRefreshToken(token)
+		if err := s.db.UpdateRefreshToken(token); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+
+	if firstErr != nil {
+		return utils.NewInvalidRequestError("failed to revoke one or more tokens in the family")
 	}
 
 	return nil

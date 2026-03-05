@@ -1,12 +1,14 @@
 package authorization
 
 import (
+	"crypto/subtle"
 	"encoding/base64"
+	"strings"
+	"time"
+
 	"github.com/PQAuth/pqauth-core/cryptography"
 	"github.com/PQAuth/pqauth-core/models"
 	"github.com/PQAuth/pqauth-svr-core/utils/storage/interfaces"
-	"strings"
-	"time"
 )
 
 // IPKCEService defines the interface for PKCE operations
@@ -58,19 +60,22 @@ func NewPKCEService(
 			AuthCodeDuration: 10 * time.Minute,
 			AuthCodeLength:   32,
 			RequirePKCE:      true,
-			AllowedMethods: []string{
-				"PLAIN",
-				"S256", "SHA256",
-				"S224", "SHA224",
-				"S384", "SHA384",
-				"S512", "SHA512",
-				"S3-224", "SHA3-224",
-				"S3-256", "SHA3-256",
-				"S3-384", "SHA3-384",
-				"S3-512", "SHA3-512",
-				"SHAKE128",
-				"SHAKE256",
-			},
+			// RFC 7636 defines "plain" and "S256". Only S256 (and stronger variants)
+		// are enabled by default; PLAIN is not included because it provides no
+		// protection against interception of the code_challenge.
+		// MD5 and SHA1 are excluded as they are cryptographically broken.
+		AllowedMethods: []string{
+			"S256", "SHA256",
+			"S224", "SHA224",
+			"S384", "SHA384",
+			"S512", "SHA512",
+			"S3-224", "SHA3-224",
+			"S3-256", "SHA3-256",
+			"S3-384", "SHA3-384",
+			"S3-512", "SHA3-512",
+			"SHAKE128",
+			"SHAKE256",
+		},
 			HashAlgorithm: cryptography.SHA256,
 		}
 	}
@@ -200,6 +205,14 @@ func (s *PKCEService) ValidateCodeVerifier(authRequest *models.AuthorizationCode
 		}
 	}
 
+	// RFC 7636 - 4.1: code_verifier must be 43-128 characters of unreserved URI chars.
+	if len(codeVerifier) < 43 || len(codeVerifier) > 128 {
+		return &PKCEError{
+			Code:        "invalid_grant",
+			Description: "code_verifier must be between 43 and 128 characters",
+		}
+	}
+
 	// Validate code verifier
 	var hash []byte
 	var err error
@@ -254,7 +267,9 @@ func (s *PKCEService) ValidateCodeVerifier(authRequest *models.AuthorizationCode
 		computedChallenge = base64.RawURLEncoding.EncodeToString(hash)
 	}
 
-	if computedChallenge != authRequest.CodeChallenge {
+	// Use constant-time comparison to prevent timing attacks that could reveal
+	// information about the expected code_challenge value (RFC 7636 - 7.5).
+	if subtle.ConstantTimeCompare([]byte(computedChallenge), []byte(authRequest.CodeChallenge)) != 1 {
 		return &PKCEError{
 			Code:        "invalid_grant",
 			Description: "code_verifier does not match code_challenge",
@@ -288,7 +303,10 @@ func (s *PKCEService) validatePKCEParams(params *models.AuthorizationCodeRequest
 	// If code_challenge is provided, validate code_challenge_method
 	if params.CodeChallenge != "" {
 		if params.CodeChallengeMethod == "" {
-			params.CodeChallengeMethod = "PLAIN" // Default to plain if not specified
+			// RFC 7636 - 4.3: if the client omits code_challenge_method the server
+			// MAY default to "plain". We default to "S256" because "plain" provides
+			// no protection against interception of the authorization code.
+			params.CodeChallengeMethod = "S256"
 		}
 
 		// Validate method is allowed
