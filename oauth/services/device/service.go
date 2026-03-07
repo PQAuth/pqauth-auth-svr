@@ -7,6 +7,7 @@
 package device
 
 import (
+	"context"
 	"crypto/rand"
 	"fmt"
 	"strings"
@@ -305,7 +306,7 @@ func (s *DeviceService) checkAndUpdatePollInterval(deviceCode string) error {
 	}
 
 	cacheKey := "device_poll:" + deviceCode
-	lastPollStr, err := s.cache.GetString(cacheKey)
+	lastPollStr, err := s.cache.GetString(context.Background(), cacheKey)
 	if err == nil && lastPollStr != "" {
 		var lastPoll time.Time
 		if parseErr := lastPoll.UnmarshalText([]byte(lastPollStr)); parseErr == nil {
@@ -317,7 +318,7 @@ func (s *DeviceService) checkAndUpdatePollInterval(deviceCode string) error {
 
 	// Update last poll timestamp
 	nowBytes, _ := time.Now().MarshalText()
-	_ = s.cache.SetString(cacheKey, string(nowBytes), &interfaces.CacheOptions{
+	_ = s.cache.SetString(context.Background(), cacheKey, string(nowBytes), &interfaces.CacheOptions{
 		TTL: int(s.config.CodeDuration.Seconds()),
 	})
 
