@@ -1,11 +1,14 @@
 package user
 
 import (
-	"github.com/PQAuth/pqauth-core/cryptography"
 	"github.com/PQAuth/pqauth-core/models"
 	"github.com/PQAuth/pqauth-svr-core/utils"
 	"github.com/PQAuth/pqauth-svr-core/utils/storage/interfaces"
+	"golang.org/x/crypto/bcrypt"
 )
+
+// bcryptCost is the bcrypt work factor. 12 is a reasonable default for 2026 hardware.
+const bcryptCost = 12
 
 // IUserService defines the interface for user management operations
 type IUserService interface {
@@ -18,22 +21,21 @@ type IUserService interface {
 	// GetUserByUsername retrieves a user by username
 	GetUserByUsername(username string) (*models.User, error)
 
-	// ValidatePassword checks if the provided password matches the user's password
+	// ValidatePassword checks if the provided password matches the user's bcrypt hash
 	ValidatePassword(user *models.User, password string) bool
+
+	// HashPassword hashes a plaintext password using bcrypt for storage
+	HashPassword(password string) (string, error)
 }
 
 // UserService implements user management operations
 type UserService struct {
-	db     interfaces.IPersistentDB
-	hasher cryptography.Hasher
+	db interfaces.IPersistentDB
 }
 
 // NewUserService creates a new user service
-func NewUserService(database interfaces.IPersistentDB, hasher cryptography.Hasher) *UserService {
-	return &UserService{
-		db:     database,
-		hasher: hasher,
-	}
+func NewUserService(database interfaces.IPersistentDB) *UserService {
+	return &UserService{db: database}
 }
 
 // AuthenticateUser validates user credentials and returns the user
@@ -82,16 +84,18 @@ func (s *UserService) GetUserByUsername(username string) (*models.User, error) {
 	return user, nil
 }
 
-// ValidatePassword checks if the provided password matches the user's password
-// This implementation assumes passwords are hashed with SHA256
-// You should use a proper password hashing algorithm like bcrypt or argon2 in production
-func (s *UserService) ValidatePassword(user *models.User, password string) bool {
-	// Hash the provided password
-	hashedPassword, err := s.hasher.HashString(password, cryptography.SHA256)
+// HashPassword hashes a plaintext password using bcrypt for storage.
+func (s *UserService) HashPassword(password string) (string, error) {
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcryptCost)
 	if err != nil {
-		return false
+		return "", err
 	}
+	return string(hash), nil
+}
 
-	// Compare with stored hash
-	return user.Password == hashedPassword
+// ValidatePassword checks if the provided plaintext password matches the bcrypt hash
+// stored in user.Password. Uses constant-time comparison internally (bcrypt).
+func (s *UserService) ValidatePassword(user *models.User, password string) bool {
+	err := bcrypt.CompareHashAndPassword([]byte(user.Password), []byte(password))
+	return err == nil
 }
