@@ -13,8 +13,9 @@ import (
 
 // IAccessTokenService defines the interface for access token operations
 type IAccessTokenService interface {
-	// GenerateAccessToken creates a new access token
-	GenerateAccessToken(clientID, userID string, scope []string, signingKey *jwt.SigningKey) (*models.AccessToken, error)
+	// GenerateAccessToken creates a new access token.
+	// extraClaims are merged into the JWT payload (may be nil).
+	GenerateAccessToken(clientID, userID string, scope []string, signingKey *jwt.SigningKey, extraClaims map[string]any) (*models.AccessToken, error)
 
 	// ValidateAccessToken validates an access token
 	ValidateAccessToken(token string) (*models.AccessToken, error)
@@ -63,21 +64,26 @@ func NewAccessTokenService(
 	}
 }
 
-// GenerateAccessToken creates a new access token
+// GenerateAccessToken creates a new access token.
+// extraClaims are merged into the JWT payload before signing (may be nil).
+// Standard claims (sub, client_id, scope, iss, exp) take precedence over extraClaims.
 func (s *AccessTokenService) GenerateAccessToken(
 	clientID, userID string,
 	scope []string,
 	signingKey *jwt.SigningKey,
+	extraClaims map[string]any,
 ) (*models.AccessToken, error) {
 	now := time.Now()
 	expiresAt := now.Add(s.config.TokenDuration)
 
-	// Create JWT payload
-	payload := map[string]any{
-		"sub":       userID,
-		"client_id": clientID,
-		"scope":     strings.Join(scope, " "),
+	// Start with extra claims so standard claims can override them.
+	payload := make(map[string]any, len(extraClaims)+3)
+	for k, v := range extraClaims {
+		payload[k] = v
 	}
+	payload["sub"] = userID
+	payload["client_id"] = clientID
+	payload["scope"] = strings.Join(scope, " ")
 
 	// JWT options
 	options := &jwt.JWTOptions{
