@@ -8,7 +8,6 @@ import (
 
 	"github.com/PQAuth/pqauth-core/cryptography"
 	"github.com/PQAuth/pqauth-core/models"
-	"github.com/PQAuth/pqauth-svr-core/utils"
 	"github.com/PQAuth/pqauth-svr-core/utils/storage/interfaces"
 )
 
@@ -105,7 +104,7 @@ func (s *PKCEService) GenerateAuthorizationCode(params *models.AuthorizationCode
 	// Generate authorization code
 	authCode, err := s.crypto.GenerateRandomString(s.config.AuthCodeLength)
 	if err != nil {
-		return nil, &utils.OAuthError{
+		return nil, &PKCEError{
 			Code:        "server_error",
 			Description: "failed to generate authorization code",
 		}
@@ -124,7 +123,7 @@ func (s *PKCEService) GenerateAuthorizationCode(params *models.AuthorizationCode
 
 	// Store authorization code in database
 	if err := s.db.StoreAuthorizationCode(authRequest); err != nil {
-		return nil, &utils.OAuthError{
+		return nil, &PKCEError{
 			Code:        "server_error",
 			Description: "failed to store authorization code",
 		}
@@ -136,7 +135,7 @@ func (s *PKCEService) GenerateAuthorizationCode(params *models.AuthorizationCode
 // ValidateAuthorizationCode validates an authorization code and returns the associated request
 func (s *PKCEService) ValidateAuthorizationCode(code, clientID, redirectURI string) (*models.AuthorizationCodeRequest, error) {
 	if code == "" {
-		return nil, &utils.OAuthError{
+		return nil, &PKCEError{
 			Code:        "invalid_grant",
 			Description: "authorization code is required",
 		}
@@ -145,7 +144,7 @@ func (s *PKCEService) ValidateAuthorizationCode(code, clientID, redirectURI stri
 	// Retrieve authorization code
 	authRequest, err := s.db.GetAuthorizationCode(code)
 	if err != nil {
-		return nil, &utils.OAuthError{
+		return nil, &PKCEError{
 			Code:        "invalid_grant",
 			Description: "invalid authorization code",
 		}
@@ -153,7 +152,7 @@ func (s *PKCEService) ValidateAuthorizationCode(code, clientID, redirectURI stri
 
 	// Validate code hasn't been used
 	if authRequest.Used {
-		return nil, &utils.OAuthError{
+		return nil, &PKCEError{
 			Code:        "invalid_grant",
 			Description: "authorization code has already been used",
 		}
@@ -161,7 +160,7 @@ func (s *PKCEService) ValidateAuthorizationCode(code, clientID, redirectURI stri
 
 	// Validate code hasn't expired
 	if time.Now().After(authRequest.ExpiresAt) {
-		return nil, &utils.OAuthError{
+		return nil, &PKCEError{
 			Code:        "invalid_grant",
 			Description: "authorization code has expired",
 		}
@@ -169,7 +168,7 @@ func (s *PKCEService) ValidateAuthorizationCode(code, clientID, redirectURI stri
 
 	// Validate client ID matches
 	if authRequest.ClientID != clientID {
-		return nil, &utils.OAuthError{
+		return nil, &PKCEError{
 			Code:        "invalid_grant",
 			Description: "client_id mismatch",
 		}
@@ -177,7 +176,7 @@ func (s *PKCEService) ValidateAuthorizationCode(code, clientID, redirectURI stri
 
 	// Validate redirect URI matches
 	if authRequest.RedirectURI != redirectURI {
-		return nil, &utils.OAuthError{
+		return nil, &PKCEError{
 			Code:        "invalid_grant",
 			Description: "redirect_uri mismatch",
 		}
@@ -191,7 +190,7 @@ func (s *PKCEService) ValidateCodeVerifier(authRequest *models.AuthorizationCode
 	if authRequest.CodeChallenge == "" {
 		// No PKCE used, which is okay if not required
 		if s.config.RequirePKCE {
-			return &utils.OAuthError{
+			return &PKCEError{
 				Code:        "invalid_grant",
 				Description: "PKCE is required but code_challenge was not provided",
 			}
@@ -200,7 +199,7 @@ func (s *PKCEService) ValidateCodeVerifier(authRequest *models.AuthorizationCode
 	}
 
 	if codeVerifier == "" {
-		return &utils.OAuthError{
+		return &PKCEError{
 			Code:        "invalid_grant",
 			Description: "code_verifier is required",
 		}
@@ -208,7 +207,7 @@ func (s *PKCEService) ValidateCodeVerifier(authRequest *models.AuthorizationCode
 
 	// RFC 7636 - 4.1: code_verifier must be 43-128 characters of unreserved URI chars.
 	if len(codeVerifier) < 43 || len(codeVerifier) > 128 {
-		return &utils.OAuthError{
+		return &PKCEError{
 			Code:        "invalid_grant",
 			Description: "code_verifier must be between 43 and 128 characters",
 		}
@@ -249,7 +248,7 @@ func (s *PKCEService) ValidateCodeVerifier(authRequest *models.AuthorizationCode
 	case "SHAKE256":
 		hash, err = s.hasher.ShakeHashRaw([]byte(codeVerifier), cryptography.SHAKE256, 64)
 	default:
-		return &utils.OAuthError{
+		return &PKCEError{
 			Code:        "invalid_request",
 			Description: "unsupported code_challenge_method",
 		}
@@ -257,7 +256,7 @@ func (s *PKCEService) ValidateCodeVerifier(authRequest *models.AuthorizationCode
 
 	// Handle hashing errors
 	if err != nil {
-		return &utils.OAuthError{
+		return &PKCEError{
 			Code:        "server_error",
 			Description: "failed to compute code challenge",
 		}
@@ -271,7 +270,7 @@ func (s *PKCEService) ValidateCodeVerifier(authRequest *models.AuthorizationCode
 	// Use constant-time comparison to prevent timing attacks that could reveal
 	// information about the expected code_challenge value (RFC 7636 - 7.5).
 	if subtle.ConstantTimeCompare([]byte(computedChallenge), []byte(authRequest.CodeChallenge)) != 1 {
-		return &utils.OAuthError{
+		return &PKCEError{
 			Code:        "invalid_grant",
 			Description: "code_verifier does not match code_challenge",
 		}
@@ -295,7 +294,7 @@ func (s *PKCEService) MarkAuthorizationCodeAsUsed(authCode string) error {
 func (s *PKCEService) validatePKCEParams(params *models.AuthorizationCodeRequestParams) error {
 	// If PKCE is required, validate code_challenge
 	if s.config.RequirePKCE && params.CodeChallenge == "" {
-		return &utils.OAuthError{
+		return &PKCEError{
 			Code:        "invalid_request",
 			Description: "code_challenge is required",
 		}
@@ -308,8 +307,6 @@ func (s *PKCEService) validatePKCEParams(params *models.AuthorizationCodeRequest
 			// MAY default to "plain". We default to "S256" because "plain" provides
 			// no protection against interception of the authorization code.
 			params.CodeChallengeMethod = "S256"
-		} else {
-			params.CodeChallengeMethod = strings.ToUpper(params.CodeChallengeMethod)
 		}
 
 		// Validate method is allowed
@@ -322,7 +319,7 @@ func (s *PKCEService) validatePKCEParams(params *models.AuthorizationCodeRequest
 		}
 
 		if !methodAllowed {
-			return &utils.OAuthError{
+			return &PKCEError{
 				Code:        "invalid_request",
 				Description: "unsupported code_challenge_method: " + params.CodeChallengeMethod,
 			}
@@ -341,7 +338,7 @@ func (s *PKCEService) validatePKCEParams(params *models.AuthorizationCodeRequest
 func (s *PKCEService) validateCodeChallenge(challenge string) error {
 	// Code challenge must be 43-128 characters
 	if len(challenge) < 43 || len(challenge) > 128 {
-		return &utils.OAuthError{
+		return &PKCEError{
 			Code:        "invalid_request",
 			Description: "code_challenge must be between 43 and 128 characters",
 		}
@@ -349,7 +346,7 @@ func (s *PKCEService) validateCodeChallenge(challenge string) error {
 
 	// Code challenge must be base64url encoded
 	if !isBase64URL(challenge) {
-		return &utils.OAuthError{
+		return &PKCEError{
 			Code:        "invalid_request",
 			Description: "code_challenge must be base64url encoded",
 		}
@@ -398,3 +395,15 @@ func GenerateCodeVerifierAndChallenge(algorithm string) (verifier, challenge str
 	return verifier, challenge, nil
 }
 
+// PKCEError represents a PKCE-specific error
+type PKCEError struct {
+	Code        string `json:"error"`
+	Description string `json:"error_description,omitempty"`
+}
+
+func (e *PKCEError) Error() string {
+	if e.Description != "" {
+		return e.Code + ": " + e.Description
+	}
+	return e.Code
+}

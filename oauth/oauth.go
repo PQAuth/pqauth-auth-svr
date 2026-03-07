@@ -35,6 +35,8 @@ type OauthHandler struct {
 	// JWT components
 	jwt        jwt.JWTHelper
 	jwks       jwt.JWKSManager
+	signingKey *jwt.SigningKey
+
 	// OAuth services
 	clientService            client.IClientService
 	userService              user.IUserService
@@ -75,7 +77,7 @@ func NewOAuthHandler(
 
 	// Initialize services
 	clientService := client.NewClientService(database, cfg)
-	userService := user.NewUserService(database)
+	userService := user.NewUserService(database, hasher)
 
 	pkceConfig := &authorization.PKCEConfig{
 		AuthCodeDuration: cfg.AuthCodeDuration,
@@ -166,6 +168,7 @@ func NewOAuthHandler(
 		cache:                    cache,
 		jwt:                      jwtHelper,
 		jwks:                     jwksManager,
+		signingKey:               nil, // Deprecated - use config.SigningKeys instead
 		clientService:            clientService,
 		userService:              userService,
 		pkceService:              pkceService,
@@ -355,7 +358,6 @@ func (h *OauthHandler) handleAuthorizationCodeGrant(params *models.TokenRequestP
 		authCode.UserID,
 		scope,
 		defaultKey.Key,
-		nil,
 	)
 	if err != nil {
 		return nil, err
@@ -427,7 +429,6 @@ func (h *OauthHandler) handleRefreshTokenGrant(params *models.TokenRequestParams
 		newRefreshToken.UserID,
 		newRefreshToken.Scope,
 		defaultKey.Key,
-		nil,
 	)
 	if err != nil {
 		return nil, err
@@ -535,7 +536,7 @@ func (h *OauthHandler) handleDeviceCodeGrant(params *models.TokenRequestParams) 
 		return nil, utils.NewInvalidRequestError("no signing key configured")
 	}
 
-	accessToken, err := h.accessTokenService.GenerateAccessToken(client.ID, dc.UserID, scope, defaultKey.Key, nil)
+	accessToken, err := h.accessTokenService.GenerateAccessToken(client.ID, dc.UserID, scope, defaultKey.Key)
 	if err != nil {
 		return nil, err
 	}
@@ -621,7 +622,7 @@ func (h *OauthHandler) handleJWTBearerGrant(params *models.TokenRequestParams) (
 		return nil, utils.NewInvalidRequestError("no signing key configured")
 	}
 
-	accessToken, err := h.accessTokenService.GenerateAccessToken(client.ID, userID, scope, defaultKey.Key, nil)
+	accessToken, err := h.accessTokenService.GenerateAccessToken(client.ID, userID, scope, defaultKey.Key)
 	if err != nil {
 		return nil, err
 	}
@@ -653,14 +654,12 @@ func (h *OauthHandler) handleTokenExchangeGrant(params *models.TokenRequestParam
 		return nil, utils.NewInvalidRequestError("no signing key configured")
 	}
 
-	// Issue the actual signed access token using the parameters derived by the exchange service.
-	// ExtraClaims (e.g. "act" for delegation) are merged into the JWT payload.
+	// Issue the actual signed access token using the parameters derived by the exchange service
 	accessToken, err := h.accessTokenService.GenerateAccessToken(
-		result.ClientID,
-		result.UserID,
-		result.Scope,
+		result.AccessToken.ClientID,
+		result.AccessToken.UserID,
+		result.AccessToken.Scope,
 		defaultKey.Key,
-		result.ExtraClaims,
 	)
 	if err != nil {
 		return nil, err

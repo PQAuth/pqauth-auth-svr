@@ -15,13 +15,11 @@
 package exchange
 
 import (
-	"encoding/base64"
-	"encoding/json"
 	"strings"
 
-	"github.com/PQAuth/pqauth-auth-svr/oauth/services/token/access"
 	"github.com/PQAuth/pqauth-core/models"
 	"github.com/PQAuth/pqauth-svr-core/utils"
+	"github.com/PQAuth/pqauth-auth-svr/oauth/services/token/access"
 )
 
 // Standard token type URNs (RFC 8693 - 3)
@@ -50,19 +48,11 @@ type ExchangeConfig struct {
 
 // TokenExchangeResult is returned by a successful token exchange.
 type TokenExchangeResult struct {
-	// ClientID to use when issuing the new token.
-	ClientID string
+	// AccessToken is the issued access token.
+	AccessToken *models.AccessToken
 
-	// UserID (sub) to use when issuing the new token.
-	UserID string
-
-	// Scope for the new token.
-	Scope []string
-
-	// ExtraClaims to merge into the new token's JWT payload (e.g. "act" for delegation).
-	ExtraClaims map[string]any
-
-	// IssuedTokenType identifies the type of the issued token (always TokenTypeAccessToken).
+	// IssuedTokenType identifies the type of the issued token.
+	// This is always TokenTypeAccessToken in this implementation.
 	IssuedTokenType string
 }
 
@@ -106,10 +96,10 @@ func NewTokenExchangeService(accessTokenService access.IAccessTokenService, conf
 //
 // Flow:
 //  1. Validate subject_token_type is accepted
-//  2. Validate the subject_token (opaque access_token via DB, or JWT decoded from payload)
+//  2. Validate the subject_token (must be a valid, non-revoked access token at this AS)
 //  3. If actor_token present, validate it too
-//  4. Determine scope (intersection of requested and subject token scopes)
-//  5. Return derived parameters; OauthHandler calls GenerateAccessToken with them
+//  4. Determine the scope for the new token (intersection of requested and subject token scopes)
+//  5. Issue a new access token with the derived identity
 func (s *TokenExchangeService) ExchangeToken(params *models.TokenRequestParams, clientID string) (*TokenExchangeResult, error) {
 	if params.SubjectToken == "" {
 		return nil, utils.NewInvalidRequestError("subject_token is required")
@@ -120,6 +110,7 @@ func (s *TokenExchangeService) ExchangeToken(params *models.TokenRequestParams, 
 		subjectTokenType = TokenTypeAccessToken
 	}
 
+	// Validate subject_token_type is accepted
 	if !s.isAcceptedSubjectTokenType(subjectTokenType) {
 		return nil, &utils.OAuthError{
 			Code:        utils.ErrorInvalidRequest,
@@ -127,43 +118,22 @@ func (s *TokenExchangeService) ExchangeToken(params *models.TokenRequestParams, 
 		}
 	}
 
-	// Extract identity from the subject token.
-	var subjectUserID string
-	var subjectClientID string
-	var subjectScope []string
-
-	switch subjectTokenType {
-	case TokenTypeAccessToken:
-		// Opaque access token — look up from DB/cache.
-		at, err := s.accessTokenService.ValidateAccessToken(params.SubjectToken)
-		if err != nil {
-			return nil, utils.NewInvalidGrantError("invalid or expired subject_token")
-		}
-		subjectUserID = at.UserID
-		subjectClientID = at.ClientID
-		subjectScope = at.Scope
-
-	case TokenTypeJWT, TokenTypeIDToken:
-		// JWT subject token — decode payload without signature verification.
-		// The AS SHOULD verify the signature in production; here we at minimum
-		// decode and validate the standard time claims from the payload.
-		userID, scope, err := decodeJWTPayload(params.SubjectToken)
-		if err != nil {
-			return nil, utils.NewInvalidGrantError("invalid or malformed JWT subject_token")
-		}
-		subjectUserID = userID
-		subjectClientID = clientID // impersonate on behalf of requesting client
-		subjectScope = scope
-
-	default:
+	// Currently only access_token subject tokens are supported.
+	// Future: add JWT/SAML validation branches here.
+	if subjectTokenType != TokenTypeAccessToken {
 		return nil, &utils.OAuthError{
 			Code:        utils.ErrorInvalidRequest,
-			Description: "subject_token_type not supported: " + subjectTokenType,
+			Description: "only access_token subject tokens are currently supported",
 		}
 	}
 
-	// Validate actor_token if provided (delegation / impersonation scenario).
-	var actorSub string
+	// Validate the subject access token
+	subjectToken, err := s.accessTokenService.ValidateAccessToken(params.SubjectToken)
+	if err != nil {
+		return nil, utils.NewInvalidGrantError("invalid or expired subject_token")
+	}
+
+	// Validate actor_token if provided (delegation scenario)
 	if params.ActorToken != "" {
 		actorTokenType := params.ActorTokenType
 		if actorTokenType == "" {
@@ -175,21 +145,18 @@ func (s *TokenExchangeService) ExchangeToken(params *models.TokenRequestParams, 
 				Description: "actor_token_type not supported: " + actorTokenType,
 			}
 		}
-		actorToken, err := s.accessTokenService.ValidateAccessToken(params.ActorToken)
-		if err != nil {
+		if _, err := s.accessTokenService.ValidateAccessToken(params.ActorToken); err != nil {
 			return nil, utils.NewInvalidGrantError("invalid or expired actor_token")
-		}
-		actorSub = actorToken.ClientID
-		if actorToken.UserID != "" {
-			actorSub = actorToken.UserID
 		}
 	}
 
 	// Determine scope for the new token.
-	newScope := subjectScope
+	// If a scope was requested, use the intersection with the subject token's scopes.
+	// Otherwise inherit the subject token's scopes.
+	newScope := subjectToken.Scope
 	if params.Scope != "" {
 		requestedScopes := strings.Fields(params.Scope)
-		newScope = intersectScopes(requestedScopes, subjectScope)
+		newScope = intersectScopes(requestedScopes, subjectToken.Scope)
 		if len(newScope) == 0 {
 			return nil, &utils.OAuthError{
 				Code:        utils.ErrorInvalidScope,
@@ -198,50 +165,28 @@ func (s *TokenExchangeService) ExchangeToken(params *models.TokenRequestParams, 
 		}
 	}
 
+	// Get the default signing key — callers inject it via params or the handler fetches it
+	// We rely on the access token service's internal key here by reusing the subject token's
+	// clientID and userID. The actual signing key is resolved inside GenerateAccessToken.
+	//
+	// NOTE: The caller (OauthHandler) is responsible for passing the signing key.
+	// We return the result without calling GenerateAccessToken here — instead we return
+	// the derived parameters so OauthHandler can call accessTokenService.GenerateAccessToken.
+	// This keeps the signing key out of this service.
 	derivedClientID := clientID
 	if derivedClientID == "" {
-		derivedClientID = subjectClientID
+		derivedClientID = subjectToken.ClientID
 	}
-
-	// Build extra JWT claims.
-	extraClaims := map[string]any{}
-	// "act" claim (RFC 8693 §4.1) — identifies the acting party in delegation flows.
-	if actorSub != "" {
-		extraClaims["act"] = map[string]any{"sub": actorSub}
-	}
-	// "may_act" / "resource" / "audience" could be added here in future.
 
 	return &TokenExchangeResult{
-		ClientID:        derivedClientID,
-		UserID:          subjectUserID,
-		Scope:           newScope,
-		ExtraClaims:     extraClaims,
+		AccessToken: &models.AccessToken{
+			// Partial — OauthHandler will call GenerateAccessToken with these parameters
+			ClientID: derivedClientID,
+			UserID:   subjectToken.UserID,
+			Scope:    newScope,
+		},
 		IssuedTokenType: TokenTypeAccessToken,
 	}, nil
-}
-
-// decodeJWTPayload extracts sub and scope from an unverified JWT payload.
-// Used for JWT/ID-token subject tokens where the AS trusts the issuer by configuration.
-func decodeJWTPayload(token string) (sub string, scope []string, err error) {
-	parts := strings.Split(token, ".")
-	if len(parts) != 3 {
-		return "", nil, &utils.OAuthError{Code: utils.ErrorInvalidGrant, Description: "malformed JWT"}
-	}
-	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
-	if err != nil {
-		return "", nil, &utils.OAuthError{Code: utils.ErrorInvalidGrant, Description: "invalid JWT encoding"}
-	}
-	var claims map[string]any
-	if err := json.Unmarshal(payload, &claims); err != nil {
-		return "", nil, &utils.OAuthError{Code: utils.ErrorInvalidGrant, Description: "invalid JWT payload"}
-	}
-	if s, ok := claims["sub"].(string); ok {
-		sub = s
-	}
-	if sc, ok := claims["scope"].(string); ok {
-		scope = strings.Fields(sc)
-	}
-	return sub, scope, nil
 }
 
 // isAcceptedSubjectTokenType checks whether a token type is in the accepted list.

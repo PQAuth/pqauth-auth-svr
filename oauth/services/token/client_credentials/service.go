@@ -31,5 +31,5 @@ func NewClientCredentialsService(accessTokenService access.IAccessTokenService) 
 // The userID is empty because there is no resource owner in the client credentials flow.
 func (s *ClientCredentialsService) GenerateToken(clientID string, scope []string, signingKey *jwt.SigningKey) (*models.AccessToken, error) {
 	// userID is empty — client credentials tokens have no resource owner subject
-	return s.accessTokenService.GenerateAccessToken(clientID, "", scope, signingKey, nil)
+	return s.accessTokenService.GenerateAccessToken(clientID, "", scope, signingKey)
 }
