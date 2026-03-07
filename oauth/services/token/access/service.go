@@ -10,6 +10,7 @@ import (
 	"github.com/PQAuth/pqauth-svr-core/utils/storage/interfaces"
 )
 
+
 // IAccessTokenService defines the interface for access token operations
 type IAccessTokenService interface {
 	// GenerateAccessToken creates a new access token
@@ -88,7 +89,6 @@ func (s *AccessTokenService) GenerateAccessToken(
 	if len(s.config.Audience) > 0 {
 		options.Audience = s.config.Audience
 	}
-	fmt.Printf("Generating access token with payload: %+v and options: %+v\n", payload, options)
 	// Sign JWT token
 	tokenString, err := s.jwt.Sign(payload, signingKey, options)
 	if err != nil {
@@ -205,18 +205,28 @@ func (s *AccessTokenService) IntrospectToken(token string) (map[string]any, erro
 		}, nil
 	}
 
-	// Return active token information
-	return map[string]any{
+	// Return active token information per RFC 7662 - 2.2.
+	// "username" is intentionally omitted: the access token stores user_id (an opaque
+	// identifier), not the human-readable username. Callers that need the username
+	// should look it up separately using the "sub" claim.
+	response := map[string]any{
 		"active":     true,
 		"scope":      strings.Join(accessToken.Scope, " "),
 		"client_id":  accessToken.ClientID,
-		"username":   accessToken.UserID,
-		"token_type": accessToken.TokenType,
+		"token_type": "Bearer",
 		"exp":        accessToken.ExpiresAt.Unix(),
 		"iat":        accessToken.CreatedAt.Unix(),
-		"sub":        accessToken.UserID,
+		"nbf":        accessToken.CreatedAt.Unix(), // RFC 7662: not-before ≥ issued-at
 		"iss":        s.config.Issuer,
-	}, nil
+	}
+	// Include "sub" only for user-bound tokens (not client-credentials tokens)
+	if accessToken.UserID != "" {
+		response["sub"] = accessToken.UserID
+	}
+	if len(s.config.Audience) > 0 {
+		response["aud"] = s.config.Audience
+	}
+	return response, nil
 }
 
 // AccessTokenError represents an access token error

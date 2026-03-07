@@ -4,16 +4,21 @@ import (
 	"strings"
 	"time"
 
+	"github.com/PQAuth/pqauth-auth-svr/oauth/config"
+	"github.com/PQAuth/pqauth-auth-svr/oauth/services/authorization"
+	"github.com/PQAuth/pqauth-auth-svr/oauth/services/client"
+	"github.com/PQAuth/pqauth-auth-svr/oauth/services/device"
+	"github.com/PQAuth/pqauth-auth-svr/oauth/services/oidc"
+	"github.com/PQAuth/pqauth-auth-svr/oauth/services/token/access"
+	client_credentials "github.com/PQAuth/pqauth-auth-svr/oauth/services/token/client_credentials"
+	token_exchange "github.com/PQAuth/pqauth-auth-svr/oauth/services/token/exchange"
+	jwt_bearer "github.com/PQAuth/pqauth-auth-svr/oauth/services/token/jwt_bearer"
+	"github.com/PQAuth/pqauth-auth-svr/oauth/services/token/refresh"
+	"github.com/PQAuth/pqauth-auth-svr/oauth/services/user"
 	"github.com/PQAuth/pqauth-core/cryptography"
 	"github.com/PQAuth/pqauth-core/jwt"
 	"github.com/PQAuth/pqauth-core/models"
 	"github.com/PQAuth/pqauth-svr-core/utils"
-	"github.com/PQAuth/pqauth-auth-svr/oauth/config"
-	"github.com/PQAuth/pqauth-auth-svr/oauth/services/authorization"
-	"github.com/PQAuth/pqauth-auth-svr/oauth/services/client"
-	"github.com/PQAuth/pqauth-auth-svr/oauth/services/token/access"
-	"github.com/PQAuth/pqauth-auth-svr/oauth/services/token/refresh"
-	"github.com/PQAuth/pqauth-auth-svr/oauth/services/user"
 	"github.com/PQAuth/pqauth-svr-core/utils/storage/interfaces"
 )
 
@@ -33,12 +38,20 @@ type OauthHandler struct {
 	signingKey *jwt.SigningKey
 
 	// OAuth services
-	clientService          client.IClientService
-	userService            user.IUserService
-	pkceService            authorization.IPKCEService
-	accessTokenService     access.IAccessTokenService
-	refreshTokenService    refresh.IRefreshTokenService
-	clientAssertionService authorization.IClientAssertionVerificationService
+	clientService            client.IClientService
+	userService              user.IUserService
+	pkceService              authorization.IPKCEService
+	accessTokenService       access.IAccessTokenService
+	refreshTokenService      refresh.IRefreshTokenService
+	clientAssertionService   authorization.IClientAssertionVerificationService
+	clientCredentialsService client_credentials.IClientCredentialsService
+	deviceService            device.IDeviceService
+	jwtBearerService         jwt_bearer.IJWTBearerService
+	parService               authorization.IPARService
+	scopeService             authorization.IScopeService
+	userInfoService          user.IUserInfoService
+	tokenExchangeService     token_exchange.ITokenExchangeService
+	oidcService              oidc.IOIDCService
 
 	// Cryptography
 	hasher cryptography.Hasher
@@ -105,27 +118,99 @@ func NewOAuthHandler(
 		return nil, err
 	}
 
+	// Client Credentials Grant (RFC 6749 - 4.4)
+	clientCredentialsService := client_credentials.NewClientCredentialsService(accessTokenService)
+
+	// Device Authorization Grant (RFC 8628)
+	deviceConfig := &device.DeviceConfig{
+		CodeDuration:    cfg.DeviceCodeDuration,
+		PollingInterval: cfg.DeviceCodeInterval,
+		UserCodeLength:  cfg.DeviceUserCodeLength,
+		VerificationURI: cfg.VerificationURI,
+	}
+	deviceService := device.NewDeviceService(database, cache, cryptoHelper, deviceConfig)
+
+	// JWT Bearer Grant (RFC 7523 - 2.1)
+	jwtBearerAudience := cfg.JWTBearerAudience
+	if len(jwtBearerAudience) == 0 {
+		jwtBearerAudience = []string{cfg.Issuer}
+	}
+	jwtBearerConfig := &jwt_bearer.JWTBearerConfig{
+		Audience:          jwtBearerAudience,
+		AllowedAlgorithms: cfg.AllowedAlgorithms,
+	}
+	jwtBearerService := jwt_bearer.NewJWTBearerService(jwtHelper, jwksManager, jwtBearerConfig)
+
+	// Scope validation service (RFC 6749 - 3.3)
+	scopeService := authorization.NewScopeService()
+
+	// UserInfo service (OIDC Core - 5.3)
+	userInfoService := user.NewUserInfoService()
+
+	// Pushed Authorization Requests (RFC 9126)
+	parConfig := &authorization.PARConfig{
+		RequestURILifetime: cfg.PARRequestURILifetime,
+	}
+	parService := authorization.NewPARService(database, cryptoHelper, parConfig)
+
+	// Token Exchange (RFC 8693)
+	exchangeConfig := &token_exchange.ExchangeConfig{
+		Issuer: cfg.Issuer,
+	}
+	tokenExchangeService := token_exchange.NewTokenExchangeService(accessTokenService, exchangeConfig)
+
+	// OIDC ID Token service (OIDC Core 1.0 - 2, - 3.1.3.3)
+	oidcService := oidc.NewOIDCService(jwtHelper, hasher)
+
 	return &OauthHandler{
-		config:                 cfg,
-		db:                     database,
-		cache:                  cache,
-		jwt:                    jwtHelper,
-		jwks:                   jwksManager,
-		signingKey:             nil, // Deprecated - use config.SigningKeys instead
-		clientService:          clientService,
-		userService:            userService,
-		pkceService:            pkceService,
-		accessTokenService:     accessTokenService,
-		refreshTokenService:    refreshTokenService,
-		clientAssertionService: clientAssertionService,
-		hasher:                 hasher,
-		crypto:                 cryptoHelper,
+		config:                   cfg,
+		db:                       database,
+		cache:                    cache,
+		jwt:                      jwtHelper,
+		jwks:                     jwksManager,
+		signingKey:               nil, // Deprecated - use config.SigningKeys instead
+		clientService:            clientService,
+		userService:              userService,
+		pkceService:              pkceService,
+		accessTokenService:       accessTokenService,
+		refreshTokenService:      refreshTokenService,
+		clientAssertionService:   clientAssertionService,
+		clientCredentialsService: clientCredentialsService,
+		deviceService:            deviceService,
+		jwtBearerService:         jwtBearerService,
+		parService:               parService,
+		scopeService:             scopeService,
+		userInfoService:          userInfoService,
+		tokenExchangeService:     tokenExchangeService,
+		oidcService:              oidcService,
+		hasher:                   hasher,
+		crypto:                   cryptoHelper,
 	}, nil
 }
 
-// AuthorizeEndpoint handles the authorization request (Step 1 of OAuth flow)
-// This creates an authorization code that can be exchanged for tokens
+// AuthorizeEndpoint handles the authorization request (Step 1 of OAuth flow).
+// This creates an authorization code that can be exchanged for tokens.
 func (h *OauthHandler) AuthorizeEndpoint(params *models.AuthorizationCodeRequestParams, userID string) (*models.AuthorizationCodeRequest, error) {
+	// PAR enforcement (RFC 9126 - 4): when RequirePAR is set, reject any request
+	// that does not carry a request_uri — inline parameters are not permitted.
+	if h.config.RequirePAR && params.RequestURI == "" {
+		return nil, utils.NewInvalidRequestError("pushed authorization request (request_uri) is required")
+	}
+
+	// PAR resolution: when a request_uri is present, replace the incoming params
+	// with the pre-registered parameters stored by the PAR endpoint (RFC 9126 - 4).
+	// The resolved object already contains client_id and all auth parameters.
+	if params.RequestURI != "" {
+		if params.ClientID == "" {
+			return nil, utils.NewInvalidRequestError("client_id is required with request_uri")
+		}
+		resolved, err := h.parService.ResolvePushedRequest(params.RequestURI, params.ClientID)
+		if err != nil {
+			return nil, err
+		}
+		params = resolved
+	}
+
 	// Validate client
 	client, err := h.clientService.GetClient(params.ClientID)
 	if err != nil {
@@ -150,9 +235,18 @@ func (h *OauthHandler) AuthorizeEndpoint(params *models.AuthorizationCodeRequest
 		return nil, utils.NewInvalidRequestError("state parameter is required")
 	}
 
-	// Parse and validate scope
+	// Apply default scopes when none were requested
 	if params.Scope == "" && len(h.config.DefaultScopes) > 0 {
 		params.Scope = strings.Join(h.config.DefaultScopes, " ")
+	}
+
+	// Validate requested scopes against those registered for this client (RFC 6749 - 3.3).
+	if params.Scope != "" {
+		allowedScopes, err := h.scopeService.ValidateRequestedScopes(client, strings.Fields(params.Scope))
+		if err != nil {
+			return nil, err
+		}
+		params.Scope = strings.Join(allowedScopes, " ")
 	}
 
 	// Generate authorization code with PKCE
@@ -164,28 +258,69 @@ func (h *OauthHandler) AuthorizeEndpoint(params *models.AuthorizationCodeRequest
 	return authCode, nil
 }
 
-// TokenEndpoint handles the token request (Step 2 of OAuth flow)
-// This exchanges an authorization code for access and refresh tokens
+// TokenEndpoint handles all token requests (Step 2 of OAuth flows).
+// Supported grant types:
+//   - authorization_code                                  (RFC 6749 - 4.1)
+//   - refresh_token                                       (RFC 6749 - 6)
+//   - client_credentials                                  (RFC 6749 - 4.4)
+//   - urn:ietf:params:oauth:grant-type:device_code        (RFC 8628)
+//   - urn:ietf:params:oauth:grant-type:jwt-bearer         (RFC 7523 - 2.1)
+//   - urn:ietf:params:oauth:grant-type:token-exchange     (RFC 8693)
 func (h *OauthHandler) TokenEndpoint(params *models.TokenRequestParams) (map[string]any, error) {
-	// Validate grant type
-	if params.GrantType != "authorization_code" && params.GrantType != "refresh_token" {
-		return nil, &utils.OAuthError{
-			Code:        utils.ErrorUnsupportedGrantType,
-			Description: "only 'authorization_code' and 'refresh_token' grant types are supported",
+	// Validate that the client is permitted to use the requested grant type.
+	// This check is skipped for device_code (validated by deviceService) and
+	// jwt-bearer (client is identified via the assertion iss claim).
+	if params.ClientID != "" &&
+		params.GrantType != "urn:ietf:params:oauth:grant-type:device_code" &&
+		params.GrantType != "urn:ietf:params:oauth:grant-type:jwt-bearer" {
+		if err := h.validateClientGrantType(params.ClientID, params.GrantType); err != nil {
+			return nil, err
 		}
 	}
 
-	if params.GrantType == "authorization_code" {
+	switch params.GrantType {
+	case "authorization_code":
 		return h.handleAuthorizationCodeGrant(params)
+	case "refresh_token":
+		return h.handleRefreshTokenGrant(params)
+	case "client_credentials":
+		return h.handleClientCredentialsGrant(params)
+	case "urn:ietf:params:oauth:grant-type:device_code":
+		return h.handleDeviceCodeGrant(params)
+	case "urn:ietf:params:oauth:grant-type:jwt-bearer":
+		return h.handleJWTBearerGrant(params)
+	case "urn:ietf:params:oauth:grant-type:token-exchange":
+		return h.handleTokenExchangeGrant(params)
+	default:
+		return nil, utils.NewUnsupportedGrantTypeError("unsupported grant_type: " + params.GrantType)
 	}
+}
 
-	return h.handleRefreshTokenGrant(params)
+// validateClientGrantType checks that the client is registered to use the given grant type.
+// If the client has no GrantTypes registered, all grant types are permitted (open policy).
+func (h *OauthHandler) validateClientGrantType(clientID, grantType string) error {
+	c, err := h.clientService.GetClient(clientID)
+	if err != nil {
+		return nil // Let the individual handler return the proper error
+	}
+	if len(c.GrantTypes) == 0 {
+		return nil // No restriction configured — allow all
+	}
+	for _, gt := range c.GrantTypes {
+		if gt == grantType {
+			return nil
+		}
+	}
+	return &utils.OAuthError{
+		Code:        utils.ErrorUnauthorizedClient,
+		Description: "client is not authorized to use grant_type: " + grantType,
+	}
 }
 
 // handleAuthorizationCodeGrant handles the authorization code grant flow
 func (h *OauthHandler) handleAuthorizationCodeGrant(params *models.TokenRequestParams) (map[string]any, error) {
 	// Validate client
-	client, err := h.clientService.ValidateClient(params.ClientID, "")
+	client, err := h.clientService.ValidateClient(params.ClientID, params.ClientSecret)
 	if err != nil {
 		return nil, err
 	}
@@ -196,14 +331,16 @@ func (h *OauthHandler) handleAuthorizationCodeGrant(params *models.TokenRequestP
 		return nil, err
 	}
 
-	// Validate PKCE code verifier
-	if err := h.pkceService.ValidateCodeVerifier(authCode, params.CodeVerifier); err != nil {
-		return nil, err
-	}
-
-	// Mark authorization code as used
+	// Mark authorization code as used BEFORE validating the code verifier.
+	// Consuming the code immediately prevents retrying with the same auth code
+	// after a PKCE failure (TOCTOU / code-reuse attack vector).
 	if err := h.pkceService.MarkAuthorizationCodeAsUsed(authCode.AuthCode); err != nil {
 		return nil, utils.NewInvalidGrantError("failed to mark authorization code as used")
+	}
+
+	// Validate PKCE code verifier (auth code is already consumed above)
+	if err := h.pkceService.ValidateCodeVerifier(authCode, params.CodeVerifier); err != nil {
+		return nil, err
 	}
 
 	// Parse scope
@@ -246,6 +383,13 @@ func (h *OauthHandler) handleAuthorizationCodeGrant(params *models.TokenRequestP
 		}
 	}
 
+	// Include OIDC ID Token when the openid scope was granted (OIDC Core - 3.1.3.3).
+	if h.config.OIDCEnabled && containsScope(scope, models.ScopeOpenID) && authCode.UserID != "" {
+		if idToken := h.generateIDToken(client.ID, authCode.UserID, scope, authCode.Nonce, accessToken.Token, defaultKey); idToken != "" {
+			response["id_token"] = idToken
+		}
+	}
+
 	return response, nil
 }
 
@@ -259,20 +403,18 @@ func (h *OauthHandler) handleRefreshTokenGrant(params *models.TokenRequestParams
 		return nil, utils.NewInvalidRequestError("client_id is required")
 	}
 
-	// Validate client
-	if _, err := h.clientService.ValidateClient(params.ClientID, ""); err != nil {
+	// Validate client (confidential clients must supply their secret)
+	if _, err := h.clientService.ValidateClient(params.ClientID, params.ClientSecret); err != nil {
 		return nil, err
 	}
 
-	// Validate and rotate refresh token
-	newRefreshToken, err := h.refreshTokenService.RotateRefreshToken(params.RefreshToken)
+	// Validate client binding and rotate refresh token atomically.
+	// The clientID is passed so RotateRefreshToken can reject the request BEFORE
+	// revoking the old token if the client does not own it (prevents DoS where an
+	// attacker with a stolen token revokes the legitimate owner's session).
+	newRefreshToken, err := h.refreshTokenService.RotateRefreshToken(params.RefreshToken, params.ClientID)
 	if err != nil {
 		return nil, err
-	}
-
-	// Ensure the refresh token belongs to this client
-	if newRefreshToken.ClientID != params.ClientID {
-		return nil, utils.NewInvalidGrantError("refresh token was not issued to this client")
 	}
 
 	// Get default signing key from config
@@ -300,7 +442,299 @@ func (h *OauthHandler) handleRefreshTokenGrant(params *models.TokenRequestParams
 		"refresh_token": newRefreshToken.TokenId,
 	}
 
+	// Include OIDC ID Token when the openid scope was granted (OIDC Core - 12).
+	if h.config.OIDCEnabled && containsScope(newRefreshToken.Scope, models.ScopeOpenID) && newRefreshToken.UserID != "" {
+		if idToken := h.generateIDToken(newRefreshToken.ClientID, newRefreshToken.UserID, newRefreshToken.Scope, "", accessToken.Token, defaultKey); idToken != "" {
+			response["id_token"] = idToken
+		}
+	}
+
 	return response, nil
+}
+
+// handleClientCredentialsGrant handles the Client Credentials Grant (RFC 6749 - 4.4).
+// No user is involved; the client authenticates with its own credentials and receives
+// an access token representing the client itself.
+func (h *OauthHandler) handleClientCredentialsGrant(params *models.TokenRequestParams) (map[string]any, error) {
+	if params.ClientID == "" {
+		return nil, utils.NewInvalidRequestError("client_id is required")
+	}
+
+	// Client credentials grant requires confidential client authentication
+	client, err := h.clientService.ValidateClient(params.ClientID, params.ClientSecret)
+	if err != nil {
+		return nil, err
+	}
+
+	// Public clients are not permitted for client credentials (RFC 6749 - 4.4)
+	if h.clientService.IsPublicClient(client) {
+		return nil, utils.NewInvalidClientError("public clients cannot use the client_credentials grant")
+	}
+
+	scope := strings.Fields(params.Scope)
+	if len(scope) == 0 && len(h.config.DefaultScopes) > 0 {
+		scope = h.config.DefaultScopes
+	}
+
+	// Validate requested scopes against those registered for this client (RFC 6749 - 3.3).
+	if len(scope) > 0 {
+		scope, err = h.scopeService.ValidateRequestedScopes(client, scope)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	defaultKey := h.config.GetDefaultSigningKey()
+	if defaultKey == nil {
+		return nil, utils.NewInvalidRequestError("no signing key configured")
+	}
+
+	accessToken, err := h.clientCredentialsService.GenerateToken(client.ID, scope, defaultKey.Key)
+	if err != nil {
+		return nil, err
+	}
+
+	return map[string]any{
+		"access_token": accessToken.Token,
+		"token_type":   accessToken.TokenType,
+		"expires_in":   accessToken.ExpiresIn,
+		"scope":        strings.Join(accessToken.Scope, " "),
+	}, nil
+}
+
+// handleDeviceCodeGrant handles the Device Authorization Grant token exchange (RFC 8628 - 3.4).
+// The device polls this endpoint until the user completes the authorization at VerificationURI.
+func (h *OauthHandler) handleDeviceCodeGrant(params *models.TokenRequestParams) (map[string]any, error) {
+	if params.DeviceCode == "" {
+		return nil, utils.NewInvalidRequestError("device_code is required")
+	}
+	if params.ClientID == "" {
+		return nil, utils.NewInvalidRequestError("client_id is required")
+	}
+
+	// Validate client credentials. Public clients (no secret) pass an empty string;
+	// ValidateClient handles that via the IsPublicClient / AllowPublicClients check.
+	client, err := h.clientService.ValidateClient(params.ClientID, params.ClientSecret)
+	if err != nil {
+		return nil, err
+	}
+
+	// Poll device authorization state — returns OAuthError if not yet ready
+	dc, err := h.deviceService.PollDeviceToken(params.DeviceCode, client.ID)
+	if err != nil {
+		return nil, err
+	}
+
+	// User has authorized: issue tokens and mark device code as used
+	scope := strings.Fields(dc.Scope)
+	if len(scope) == 0 && len(h.config.DefaultScopes) > 0 {
+		scope = h.config.DefaultScopes
+	}
+
+	defaultKey := h.config.GetDefaultSigningKey()
+	if defaultKey == nil {
+		return nil, utils.NewInvalidRequestError("no signing key configured")
+	}
+
+	accessToken, err := h.accessTokenService.GenerateAccessToken(client.ID, dc.UserID, scope, defaultKey.Key)
+	if err != nil {
+		return nil, err
+	}
+
+	response := map[string]any{
+		"access_token": accessToken.Token,
+		"token_type":   accessToken.TokenType,
+		"expires_in":   accessToken.ExpiresIn,
+		"scope":        strings.Join(accessToken.Scope, " "),
+	}
+
+	// Issue refresh token if enabled
+	if h.config.AllowRefreshToken && dc.UserID != "" {
+		refreshToken, err := h.refreshTokenService.GenerateRefreshToken(client.ID, dc.UserID, scope)
+		if err == nil {
+			response["refresh_token"] = refreshToken.TokenId
+		}
+	}
+
+	// Include OIDC ID Token when the openid scope was granted (OIDC Core - 3.1.3.3).
+	if h.config.OIDCEnabled && containsScope(scope, models.ScopeOpenID) && dc.UserID != "" {
+		if idToken := h.generateIDToken(client.ID, dc.UserID, scope, "", accessToken.Token, defaultKey); idToken != "" {
+			response["id_token"] = idToken
+		}
+	}
+
+	// Mark device code as consumed
+	dc.Used = true
+	_ = h.db.UpdateDeviceCode(dc)
+
+	return response, nil
+}
+
+// handleJWTBearerGrant handles the JWT Bearer Grant (RFC 7523 - 2.1).
+// The client presents a signed JWT assertion in exchange for an access token.
+// Two modes:
+//   - iss == sub: client acting as itself (no user lookup)
+//   - iss != sub: client acting on behalf of a user (sub must be a valid user_id)
+func (h *OauthHandler) handleJWTBearerGrant(params *models.TokenRequestParams) (map[string]any, error) {
+	if !h.config.AllowJWTBearerGrant {
+		return nil, utils.NewUnsupportedGrantTypeError("jwt-bearer grant is not enabled")
+	}
+
+	if params.Assertion == "" {
+		return nil, utils.NewInvalidRequestError("assertion is required")
+	}
+
+	// Derive token endpoint URL for audience validation
+	tokenEndpoint := h.config.Issuer + "/oauth2/token"
+	if len(h.config.JWTBearerAudience) > 0 {
+		tokenEndpoint = h.config.JWTBearerAudience[0]
+	}
+
+	claims, err := h.jwtBearerService.ValidateAssertion(params.Assertion, []string{tokenEndpoint})
+	if err != nil {
+		return nil, err
+	}
+
+	// Verify the client (issuer) exists
+	client, err := h.clientService.GetClient(claims.Issuer)
+	if err != nil {
+		return nil, utils.NewInvalidClientError("client identified by iss not found")
+	}
+
+	// Determine user subject
+	userID := ""
+	if !claims.IsClientOnly {
+		// Client is impersonating a user — verify the user exists
+		_, err := h.userService.GetUser(claims.Subject)
+		if err != nil {
+			return nil, utils.NewInvalidGrantError("user identified by sub not found")
+		}
+		userID = claims.Subject
+	}
+
+	scope := strings.Fields(params.Scope)
+	if len(scope) == 0 && len(h.config.DefaultScopes) > 0 {
+		scope = h.config.DefaultScopes
+	}
+
+	defaultKey := h.config.GetDefaultSigningKey()
+	if defaultKey == nil {
+		return nil, utils.NewInvalidRequestError("no signing key configured")
+	}
+
+	accessToken, err := h.accessTokenService.GenerateAccessToken(client.ID, userID, scope, defaultKey.Key)
+	if err != nil {
+		return nil, err
+	}
+
+	// JWT bearer grant does not issue refresh tokens (RFC 7523)
+	return map[string]any{
+		"access_token": accessToken.Token,
+		"token_type":   accessToken.TokenType,
+		"expires_in":   accessToken.ExpiresIn,
+		"scope":        strings.Join(accessToken.Scope, " "),
+	}, nil
+}
+
+// handleTokenExchangeGrant handles the Token Exchange grant (RFC 8693).
+// Allows a client to present an existing token and receive a new token of potentially
+// different scope, audience, or type.
+func (h *OauthHandler) handleTokenExchangeGrant(params *models.TokenRequestParams) (map[string]any, error) {
+	if !h.config.AllowTokenExchange {
+		return nil, utils.NewUnsupportedGrantTypeError("token-exchange grant is not enabled")
+	}
+
+	result, err := h.tokenExchangeService.ExchangeToken(params, params.ClientID)
+	if err != nil {
+		return nil, err
+	}
+
+	defaultKey := h.config.GetDefaultSigningKey()
+	if defaultKey == nil {
+		return nil, utils.NewInvalidRequestError("no signing key configured")
+	}
+
+	// Issue the actual signed access token using the parameters derived by the exchange service
+	accessToken, err := h.accessTokenService.GenerateAccessToken(
+		result.AccessToken.ClientID,
+		result.AccessToken.UserID,
+		result.AccessToken.Scope,
+		defaultKey.Key,
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	return map[string]any{
+		"access_token":      accessToken.Token,
+		"issued_token_type": result.IssuedTokenType,
+		"token_type":        accessToken.TokenType,
+		"expires_in":        accessToken.ExpiresIn,
+		"scope":             strings.Join(accessToken.Scope, " "),
+	}, nil
+}
+
+// DeviceAuthorizationEndpoint initiates a Device Authorization flow (RFC 8628 - 3.1).
+// The client receives a device_code and user_code; the user visits VerificationURI
+// to complete authorization while the device polls TokenEndpoint.
+func (h *OauthHandler) DeviceAuthorizationEndpoint(params *models.DeviceAuthorizationRequest) (*models.DeviceAuthorizationResponse, error) {
+	if params.ClientID == "" {
+		return nil, utils.NewInvalidRequestError("client_id is required")
+	}
+
+	// Validate client exists
+	client, err := h.clientService.GetClient(params.ClientID)
+	if err != nil {
+		return nil, utils.NewInvalidClientError("client not found")
+	}
+
+	if params.Scope == "" && len(h.config.DefaultScopes) > 0 {
+		params.Scope = strings.Join(h.config.DefaultScopes, " ")
+	}
+
+	// Validate requested scopes against those registered for this client (RFC 6749 - 3.3).
+	if params.Scope != "" {
+		allowedScopes, err := h.scopeService.ValidateRequestedScopes(client, strings.Fields(params.Scope))
+		if err != nil {
+			return nil, err
+		}
+		params.Scope = strings.Join(allowedScopes, " ")
+	}
+
+	dc, err := h.deviceService.InitiateDeviceAuthorization(params)
+	if err != nil {
+		return nil, err
+	}
+
+	expiresIn := int64(time.Until(dc.ExpiresAt).Seconds())
+
+	return &models.DeviceAuthorizationResponse{
+		DeviceCode:              dc.DeviceCode,
+		UserCode:                dc.UserCode,
+		VerificationURI:         dc.VerificationURI,
+		VerificationURIComplete: dc.VerificationURIComplete,
+		ExpiresIn:               expiresIn,
+		Interval:                dc.Interval,
+	}, nil
+}
+
+// ValidateUserCode looks up a pending device authorization by user code.
+// Call this before showing the user the approval screen so you can display
+// what device/client is requesting access.
+func (h *OauthHandler) ValidateUserCode(userCode string) (*models.DeviceCode, error) {
+	return h.deviceService.ValidateUserCode(userCode)
+}
+
+// AuthorizeDeviceCode approves a device authorization request on behalf of a user.
+// Call this after the user has authenticated and explicitly consented.
+func (h *OauthHandler) AuthorizeDeviceCode(userCode string, userID string) error {
+	return h.deviceService.AuthorizeDeviceCode(userCode, userID)
+}
+
+// DenyDeviceCode denies a device authorization request.
+// Call this when the user explicitly rejects the device request.
+func (h *OauthHandler) DenyDeviceCode(userCode string) error {
+	return h.deviceService.DenyDeviceCode(userCode)
 }
 
 // IntrospectToken validates and returns information about a token (RFC 7662)
@@ -308,17 +742,41 @@ func (h *OauthHandler) IntrospectToken(token string) (map[string]any, error) {
 	return h.accessTokenService.IntrospectToken(token)
 }
 
-// RevokeToken revokes an access or refresh token (RFC 7009)
-func (h *OauthHandler) RevokeToken(token, tokenTypeHint string) error {
-	// Try to revoke as access token first
+// RevokeToken revokes an access or refresh token (RFC 7009).
+// clientID must be the ID of the authenticated client making the revocation request.
+// Per RFC 7009 - 2.1 the server MUST silently succeed (return nil) when the token
+// was issued to a different client — revealing whether a token belongs to another
+// client would be an information disclosure. The caller is responsible for
+// authenticating the client before invoking this method.
+func (h *OauthHandler) RevokeToken(clientID, token, tokenTypeHint string) error {
+	if clientID == "" {
+		return utils.NewInvalidRequestError("client_id is required")
+	}
+
+	// Try to revoke as access token first.
 	if tokenTypeHint == "" || tokenTypeHint == "access_token" {
-		if err := h.accessTokenService.RevokeAccessToken(token); err == nil {
-			return nil
+		if at, err := h.accessTokenService.ValidateAccessToken(token); err == nil {
+			// RFC 7009 - 2.1: silently succeed when token belongs to another client.
+			if at.ClientID != clientID {
+				return nil
+			}
+			if err := h.accessTokenService.RevokeAccessToken(token); err == nil {
+				return nil
+			}
 		}
 	}
 
-	// Try to revoke as refresh token
+	// Try to revoke as refresh token.
 	if tokenTypeHint == "" || tokenTypeHint == "refresh_token" {
+		rt, err := h.refreshTokenService.ValidateRefreshToken(token)
+		if err != nil {
+			// RFC 7009 - 2.2: unknown / expired tokens are not an error.
+			return nil
+		}
+		// RFC 7009 - 2.1: silently succeed when token belongs to another client.
+		if rt.ClientID != clientID {
+			return nil
+		}
 		return h.refreshTokenService.RevokeRefreshToken(token)
 	}
 
@@ -343,6 +801,92 @@ func (h *OauthHandler) GetUser(userID string) (*models.User, error) {
 // AuthenticateUser authenticates a user with username and password
 func (h *OauthHandler) AuthenticateUser(username, password string) (*models.User, error) {
 	return h.userService.AuthenticateUser(username, password)
+}
+
+// UserInfoEndpoint returns OIDC standard user claims for the user identified by the access token.
+// The access token is validated, then the user is loaded and claims are filtered to the
+// scopes granted in that token (OIDC Core - 5.3).
+//
+// Application code is responsible for:
+//   - Extracting the Bearer token from the Authorization header
+//   - Returning the result as JSON with Content-Type: application/json
+func (h *OauthHandler) UserInfoEndpoint(accessToken string) (*models.UserInfoResponse, error) {
+	if !h.config.OIDCEnabled {
+		return nil, &utils.OAuthError{
+			Code:        utils.ErrorInvalidRequest,
+			Description: "OpenID Connect is not enabled",
+		}
+	}
+
+	// Validate the access token
+	token, err := h.accessTokenService.ValidateAccessToken(accessToken)
+	if err != nil {
+		return nil, utils.NewInvalidTokenError("invalid or expired access token")
+	}
+
+	// UserInfo requires the openid scope (OIDC Core - 5.3)
+	hasOpenID := false
+	for _, sc := range token.Scope {
+		if sc == models.ScopeOpenID {
+			hasOpenID = true
+			break
+		}
+	}
+	if !hasOpenID {
+		return nil, &utils.OAuthError{
+			Code:        utils.ErrorInvalidToken,
+			Description: "access token does not have the openid scope",
+		}
+	}
+
+	// Load the user
+	u, err := h.userService.GetUser(token.UserID)
+	if err != nil {
+		return nil, utils.NewInvalidTokenError("user not found")
+	}
+
+	return h.userInfoService.GetUserInfo(u, token.Scope)
+}
+
+// PushedAuthorizationEndpoint handles Pushed Authorization Requests (RFC 9126).
+// The client submits authorization parameters directly to the server and receives a
+// short-lived request_uri that is then used at the authorization endpoint.
+//
+// The caller is responsible for authenticating the client before calling this method.
+// The returned response should be sent as JSON with HTTP 201 Created.
+func (h *OauthHandler) PushedAuthorizationEndpoint(clientID string, params *models.AuthorizationCodeRequestParams) (*models.PushedAuthorizationResponse, error) {
+	if !h.config.AllowPAR {
+		return nil, &utils.OAuthError{
+			Code:        utils.ErrorInvalidRequest,
+			Description: "Pushed Authorization Requests are not enabled",
+		}
+	}
+
+	if clientID == "" {
+		return nil, utils.NewInvalidRequestError("client_id is required")
+	}
+	if params == nil {
+		return nil, utils.NewInvalidRequestError("authorization parameters are required")
+	}
+
+	// Validate the client exists and redirect_uri is registered
+	c, err := h.clientService.GetClient(clientID)
+	if err != nil {
+		return nil, utils.NewInvalidClientError("client not found")
+	}
+	if params.RedirectURI != "" && !h.clientService.ValidateRedirectURI(c, params.RedirectURI) {
+		return nil, utils.NewInvalidRequestError("invalid redirect_uri")
+	}
+
+	return h.parService.PushAuthorizationRequest(clientID, params)
+}
+
+// ResolvePushedRequest retrieves and consumes a pushed authorization request_uri.
+// Call this inside the authorization endpoint when a request_uri parameter is present.
+// Returns the stored authorization parameters so they can be passed to AuthorizeEndpoint.
+// The request_uri is marked as used and cannot be reused.
+func (h *OauthHandler) ResolvePushedRequest(requestURI string, clientID string) (*models.AuthorizationCodeRequestParams, error) {
+	return h.parService.ResolvePushedRequest(requestURI, clientID)
 }
 
 // ValidateClientAssertion validates a client assertion JWT
@@ -397,4 +941,168 @@ func (h *OauthHandler) ValidateClientAssertion(clientID, assertion, tokenEndpoin
 
 	// All validations passed, return the authenticated client
 	return client, nil
+}
+
+// JWKSEndpoint returns the public JSON Web Key Set for this authorization server.
+//
+// Resource servers and OIDC clients call this endpoint (typically published at
+// /.well-known/jwks.json or the URL advertised in the discovery document) to obtain
+// the public keys needed to verify access tokens and ID tokens.
+//
+// The returned bytes are JSON-encoded and ready to serve with
+// Content-Type: application/json. Only the public components of each key are included.
+func (h *OauthHandler) JWKSEndpoint() ([]byte, error) {
+	return h.jwks.ToJSON()
+}
+
+// DiscoveryEndpoint builds the Authorization Server Metadata document (RFC 8414 +
+// OIDC Discovery 1.0) for this server.
+//
+// The caller provides endpoint paths via endpoints. All paths should be absolute URLs
+// (e.g. "https://auth.example.com/oauth2/authorize"). Leave a field empty to omit
+// the corresponding entry from the document.
+//
+// The returned struct should be serialised as JSON and served at:
+//   - /.well-known/openid-configuration  (OIDC Discovery 1.0)
+//   - /.well-known/oauth-authorization-server  (RFC 8414)
+//
+// Both paths may return the same document when OIDC is enabled.
+func (h *OauthHandler) DiscoveryEndpoint(endpoints *config.DiscoveryEndpoints) *models.OAuthServerMetadata {
+	if endpoints == nil {
+		endpoints = &config.DiscoveryEndpoints{}
+	}
+
+	// Collect the signing algorithms from configured keys.
+	algSet := make(map[string]struct{})
+	for _, k := range h.config.SigningKeys {
+		algSet[k.Algorithm] = struct{}{}
+	}
+	idTokenAlgs := make([]string, 0, len(algSet))
+	for alg := range algSet {
+		idTokenAlgs = append(idTokenAlgs, alg)
+	}
+	if len(idTokenAlgs) == 0 {
+		idTokenAlgs = h.config.AllowedAlgorithms
+	}
+
+	// Build the list of enabled grant types.
+	grantTypes := []string{
+		"authorization_code",
+		"refresh_token",
+		"client_credentials",
+	}
+	if h.config.AllowJWTBearerGrant {
+		grantTypes = append(grantTypes, "urn:ietf:params:oauth:grant-type:jwt-bearer")
+	}
+	if h.config.AllowTokenExchange {
+		grantTypes = append(grantTypes, "urn:ietf:params:oauth:grant-type:token-exchange")
+	}
+	if h.config.VerificationURI != "" {
+		grantTypes = append(grantTypes, "urn:ietf:params:oauth:grant-type:device_code")
+	}
+
+	meta := &models.OAuthServerMetadata{
+		Issuer:                 h.config.Issuer,
+		AuthorizationEndpoint:  endpoints.AuthorizationEndpoint,
+		TokenEndpoint:          endpoints.TokenEndpoint,
+		JwksURI:                endpoints.JwksEndpoint,
+		IntrospectionEndpoint:  endpoints.IntrospectionEndpoint,
+		RevocationEndpoint:     endpoints.RevocationEndpoint,
+		RegistrationEndpoint:   endpoints.RegistrationEndpoint,
+		ResponseTypesSupported: []string{"code"},
+		GrantTypesSupported:    grantTypes,
+		TokenEndpointAuthMethodsSupported: []string{
+			"client_secret_basic",
+			"client_secret_post",
+			"private_key_jwt",
+			"none",
+		},
+		TokenEndpointAuthSigningAlgValuesSupported: h.config.AllowedAlgorithms,
+		CodeChallengeMethodsSupported:              h.config.AllowedCodeChallengeMethods,
+		ScopesSupported:                            h.config.DefaultScopes,
+		RequestURIParameterSupported:               h.config.AllowPAR,
+	}
+
+	// PAR (RFC 9126)
+	if h.config.AllowPAR && endpoints.PushedAuthorizationEndpoint != "" {
+		meta.PushedAuthorizationRequestEndpoint = endpoints.PushedAuthorizationEndpoint
+		meta.RequirePushedAuthorizationRequests = h.config.RequirePAR
+	}
+
+	// Device Authorization (RFC 8628)
+	if endpoints.DeviceAuthorizationEndpoint != "" {
+		meta.DeviceAuthorizationEndpoint = endpoints.DeviceAuthorizationEndpoint
+	}
+
+	// OIDC-specific fields
+	if h.config.OIDCEnabled {
+		meta.UserinfoEndpoint = endpoints.UserinfoEndpoint
+		meta.IDTokenSigningAlgValuesSupported = idTokenAlgs
+		meta.SubjectTypesSupported = []string{"public"}
+		meta.ClaimsSupported = []string{
+			"sub", "iss", "aud", "exp", "iat", "auth_time", "nonce",
+			"name", "given_name", "family_name", "middle_name", "nickname",
+			"preferred_username", "profile", "picture", "website",
+			"email", "email_verified",
+			"phone_number", "phone_number_verified",
+			"address",
+			"gender", "birthdate", "zoneinfo", "locale", "updated_at",
+		}
+	}
+
+	return meta
+}
+
+// generateIDToken is an internal helper that builds and signs an OIDC ID Token.
+// Returns an empty string (non-fatal) if OIDC is disabled, no signing key is available,
+// or ID token generation fails — the caller logs and continues.
+func (h *OauthHandler) generateIDToken(clientID, userID string, scope []string, nonce, accessToken string, signingKey *config.JWTKeyConfig) string {
+	if !h.config.OIDCEnabled || signingKey == nil {
+		return ""
+	}
+
+	dur := h.config.OIDCIDTokenDuration
+	if dur <= 0 {
+		dur = h.config.AccessTokenDuration
+	}
+
+	params := &oidc.IDTokenParams{
+		Issuer:      h.config.Issuer,
+		ClientID:    clientID,
+		UserID:      userID,
+		Nonce:       nonce,
+		Duration:    dur,
+		Scopes:      scope,
+		AccessToken: accessToken,
+	}
+
+	// Load user profile claims when scope includes profile/email/phone/address.
+	if containsAnyScope(scope, models.ScopeProfile, models.ScopeEmail, models.ScopePhone, models.ScopeAddress) {
+		if u, err := h.userService.GetUser(userID); err == nil {
+			params.User = u
+		}
+	}
+
+	idToken, _ := h.oidcService.GenerateIDToken(params, signingKey.Key)
+	return idToken
+}
+
+// containsScope reports whether scope is present in scopes.
+func containsScope(scopes []string, scope string) bool {
+	for _, s := range scopes {
+		if s == scope {
+			return true
+		}
+	}
+	return false
+}
+
+// containsAnyScope reports whether any of the target scopes appear in scopes.
+func containsAnyScope(scopes []string, targets ...string) bool {
+	for _, t := range targets {
+		if containsScope(scopes, t) {
+			return true
+		}
+	}
+	return false
 }

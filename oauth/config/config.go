@@ -50,6 +50,28 @@ type OAuthConfig struct {
 
 	// Additional configuration
 	MaxAuthCodeRetries int // Max retries for authorization code validation
+
+	// Device Authorization Grant (RFC 8628)
+	DeviceCodeDuration   time.Duration // Lifetime of a device code. Default: 15 minutes
+	DeviceCodeInterval   int64         // Minimum polling interval in seconds. Default: 5
+	DeviceUserCodeLength int           // Length of user-facing code. Default: 8
+	VerificationURI      string        // URI where user completes device authorization
+
+	// JWT Bearer Grant (RFC 7523 - 2.1)
+	AllowJWTBearerGrant bool     // Enable the JWT bearer grant type
+	JWTBearerAudience   []string // Expected audience in incoming bearer JWTs (defaults to Issuer)
+
+	// Pushed Authorization Requests (RFC 9126)
+	AllowPAR              bool          // Enable the PAR endpoint (POST /oauth/par)
+	PARRequestURILifetime time.Duration // Lifetime of a pushed request_uri. Default: 60 seconds
+	RequirePAR            bool          // When true, the authorization endpoint ONLY accepts request_uri (not inline params)
+
+	// Token Exchange (RFC 8693)
+	AllowTokenExchange bool // Enable the urn:ietf:params:oauth:grant-type:token-exchange grant
+
+	// OpenID Connect (OIDC Core 1.0)
+	OIDCEnabled         bool          // Enable OIDC features (UserInfo endpoint, ID Token in token response)
+	OIDCIDTokenDuration time.Duration // How long an ID Token is valid; defaults to AccessTokenDuration
 }
 
 // DefaultOAuthConfig returns a configuration with secure default values
@@ -74,6 +96,21 @@ func DefaultOAuthConfig() *OAuthConfig {
 
 		SigningKeys:       []*JWTKeyConfig{},
 		AllowedAlgorithms: []string{"RS256", "RS384", "RS512", "ES256", "ES384", "ES512", "EdDSA", "ML-DSA-44", "ML-DSA-65", "ML-DSA-87"},
+
+		DeviceCodeDuration:   15 * time.Minute,
+		DeviceCodeInterval:   5,
+		DeviceUserCodeLength: 8,
+
+		AllowJWTBearerGrant: false,
+
+		AllowPAR:              false,
+		PARRequestURILifetime: 60 * time.Second,
+		RequirePAR:            false,
+
+		AllowTokenExchange: false,
+
+		OIDCEnabled:         true, // OIDC support is on by default when openid scope is used
+		OIDCIDTokenDuration: 0,    // 0 means inherit AccessTokenDuration
 	}
 }
 
@@ -183,6 +220,38 @@ func (c *OAuthConfig) GetSigningKeyByAlgorithm(algorithm string) *JWTKeyConfig {
 		}
 	}
 	return nil
+}
+
+// DiscoveryEndpoints holds the URL paths for each OAuth/OIDC endpoint.
+// Pass an instance to OauthHandler.DiscoveryEndpoint() to generate the server metadata document.
+// Leave a field empty to omit the corresponding entry from the discovery document.
+type DiscoveryEndpoints struct {
+	// AuthorizationEndpoint is the URL of the authorization endpoint (e.g. "/oauth2/authorize").
+	AuthorizationEndpoint string
+
+	// TokenEndpoint is the URL of the token endpoint (e.g. "/oauth2/token").
+	TokenEndpoint string
+
+	// JwksEndpoint is the URL of the JWKS endpoint (e.g. "/oauth2/jwks").
+	JwksEndpoint string
+
+	// IntrospectionEndpoint is the URL of the introspection endpoint (RFC 7662).
+	IntrospectionEndpoint string
+
+	// RevocationEndpoint is the URL of the revocation endpoint (RFC 7009).
+	RevocationEndpoint string
+
+	// UserinfoEndpoint is the URL of the OIDC UserInfo endpoint (OIDC Core - 5.3).
+	UserinfoEndpoint string
+
+	// DeviceAuthorizationEndpoint is the URL of the device authorization endpoint (RFC 8628).
+	DeviceAuthorizationEndpoint string
+
+	// RegistrationEndpoint is the URL of the dynamic client registration endpoint (RFC 7591).
+	RegistrationEndpoint string
+
+	// PushedAuthorizationEndpoint is the URL of the PAR endpoint (RFC 9126).
+	PushedAuthorizationEndpoint string
 }
 
 // AddSigningKey adds a new signing key to the configuration
