@@ -1,6 +1,8 @@
 package access
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"strings"
 	"time"
@@ -9,6 +11,19 @@ import (
 	"github.com/PQAuth/pqauth-core/models"
 	"github.com/PQAuth/pqauth-svr-core/utils/storage/interfaces"
 )
+
+// generateJTI returns a cryptographically random 128-bit JWT ID (RFC 7519 §4.1.7).
+// A unique jti ensures each access token is distinct in the database even when a
+// deterministic signing algorithm (HMAC, EdDSA) is in use and two requests arrive
+// with identical payloads within the same second.
+func generateJTI() string {
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		// crypto/rand failure is extremely rare; fall back to nanosecond timestamp.
+		return fmt.Sprintf("%d", time.Now().UnixNano())
+	}
+	return hex.EncodeToString(b)
+}
 
 
 // IAccessTokenService defines the interface for access token operations
@@ -89,11 +104,14 @@ func (s *AccessTokenService) GenerateAccessToken(
 	payload["client_id"] = clientID
 	payload["scope"] = strings.Join(scope, " ")
 
-	// JWT options — include kid so resource servers can look up the right JWKS key.
+	// JWT options — include kid so resource servers can look up the right JWKS key,
+	// and jti so every token is cryptographically unique (prevents duplicate-key errors
+	// with deterministic algorithms like HMAC/EdDSA and enables replay protection).
 	options := &jwt.JWTOptions{
 		Issuer:    s.config.Issuer,
 		ExpiresIn: s.config.TokenDuration,
 		KeyID:     keyID,
+		JWTID:     generateJTI(),
 	}
 
 	// Add audience if configured
