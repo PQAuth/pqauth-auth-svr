@@ -86,6 +86,13 @@ func NewPKCEService(
 		config.HashAlgorithm = cryptography.SHA256
 	}
 
+	// Normalize AllowedMethods to uppercase so validatePKCEParams (which uses
+	// strings.ToUpper on the incoming method) always compares uppercase-to-uppercase,
+	// regardless of the case supplied by the caller (e.g. "plain" → "PLAIN").
+	for i, method := range config.AllowedMethods {
+		config.AllowedMethods[i] = strings.ToUpper(method)
+	}
+
 	return &PKCEService{
 		db:     database,
 		cache:  cache,
@@ -245,9 +252,13 @@ func (s *PKCEService) ValidateCodeVerifier(authRequest *models.AuthorizationCode
 	case "S3-512", "SHA3-512":
 		hash, err = s.hasher.HashBytesRaw([]byte(codeVerifier), cryptography.SHA3_512)
 	case "SHAKE128":
+		// 32-byte (256-bit) output → 43 base64url chars
 		hash, err = s.hasher.ShakeHashRaw([]byte(codeVerifier), cryptography.SHAKE128, 32)
 	case "SHAKE256":
-		hash, err = s.hasher.ShakeHashRaw([]byte(codeVerifier), cryptography.SHAKE256, 64)
+		// 32-byte (256-bit) output → 43 base64url chars.
+		// Must match the client (pkce.ts uses shake256(data, { dkLen: 32 })).
+		// Previously used 64 bytes which caused a mismatch with the client.
+		hash, err = s.hasher.ShakeHashRaw([]byte(codeVerifier), cryptography.SHAKE256, 32)
 	default:
 		return &utils.OAuthError{
 			Code:        "invalid_request",
@@ -337,17 +348,29 @@ func (s *PKCEService) validatePKCEParams(params *models.AuthorizationCodeRequest
 	return nil
 }
 
-// validateCodeChallenge validates the format of a code challenge
+// validateCodeChallenge validates the format of a code challenge.
+//
+// NOTE: The 43–128 character range from RFC 7636 §4.1 applies to code_verifier,
+// NOT code_challenge.  The challenge length is determined by the hash algorithm:
+//
+//   SHA-224 / SHA3-224           → 28 bytes → 38 base64url chars
+//   SHA-256 / SHA3-256 / SHAKE*  → 32 bytes → 43 base64url chars
+//   SHA-384 / SHA3-384           → 48 bytes → 64 base64url chars
+//   SHA-512 / SHA3-512           → 64 bytes → 86 base64url chars
+//   plain                        → same length as verifier (43–128 chars)
+//
+// We only enforce non-empty and an absolute upper bound of 128 characters.
 func (s *PKCEService) validateCodeChallenge(challenge string) error {
-	// Code challenge must be 43-128 characters
-	if len(challenge) < 43 || len(challenge) > 128 {
+	if len(challenge) == 0 || len(challenge) > 128 {
 		return &utils.OAuthError{
 			Code:        "invalid_request",
-			Description: "code_challenge must be between 43 and 128 characters",
+			Description: "code_challenge must be between 1 and 128 characters",
 		}
 	}
 
-	// Code challenge must be base64url encoded
+	// Reject characters outside the base64url alphabet early; the server would
+	// detect the mismatch during verifier validation anyway, but an explicit error
+	// here gives a clearer diagnostic.
 	if !isBase64URL(challenge) {
 		return &utils.OAuthError{
 			Code:        "invalid_request",

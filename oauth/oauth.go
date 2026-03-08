@@ -401,6 +401,7 @@ func (h *OauthHandler) handleAuthorizationCodeGrant(params *models.TokenRequestP
 			scope,
 		)
 		if err == nil {
+			h.linkTokenPair(accessToken, refreshToken)
 			response["refresh_token"] = refreshToken.TokenId
 		}
 	}
@@ -456,6 +457,9 @@ func (h *OauthHandler) handleRefreshTokenGrant(params *models.TokenRequestParams
 	if err != nil {
 		return nil, err
 	}
+
+	// Link the new access token to the new refresh token so cascade revocation works.
+	h.linkTokenPair(accessToken, newRefreshToken)
 
 	response := map[string]any{
 		"access_token":  accessToken.Token,
@@ -575,6 +579,7 @@ func (h *OauthHandler) handleDeviceCodeGrant(params *models.TokenRequestParams) 
 	if h.config.AllowRefreshToken && dc.UserID != "" {
 		refreshToken, err := h.refreshTokenService.GenerateRefreshToken(client.ID, dc.UserID, scope)
 		if err == nil {
+			h.linkTokenPair(accessToken, refreshToken)
 			response["refresh_token"] = refreshToken.TokenId
 		}
 	}
@@ -767,12 +772,33 @@ func (h *OauthHandler) IntrospectToken(token string) (map[string]any, error) {
 	return h.accessTokenService.IntrospectToken(token)
 }
 
+// linkTokenPair records a bidirectional cross-reference between an access token
+// and its paired refresh token so that revoking one can cascade to the other.
+// It is called best-effort: if the DB updates fail the grant response is
+// unaffected, but cascade revocation will not work for that pair.
+func (h *OauthHandler) linkTokenPair(at *models.AccessToken, rt *models.RefreshToken) {
+	if at == nil || rt == nil {
+		return
+	}
+	at.RefreshFamilyID = rt.FamilyId // AT → RT family (for AT-revoke cascade)
+	rt.AccessTokenRef = at.Token     // RT → AT JWT  (for RT-revoke cascade)
+	_ = h.db.UpdateAccessToken(at)
+	_ = h.db.UpdateRefreshToken(rt)
+}
+
 // RevokeToken revokes an access or refresh token (RFC 7009).
 // clientID must be the ID of the authenticated client making the revocation request.
-// Per RFC 7009 - 2.1 the server MUST silently succeed (return nil) when the token
+// Per RFC 7009 §2.1 the server MUST silently succeed (return nil) when the token
 // was issued to a different client — revealing whether a token belongs to another
 // client would be an information disclosure. The caller is responsible for
 // authenticating the client before invoking this method.
+//
+// Cascade behaviour:
+//   - Revoking an access token also revokes the entire refresh token family that
+//     was paired with it, so the client cannot silently re-acquire tokens via
+//     the refresh grant.
+//   - Revoking a refresh token also revokes the paired access token (RFC 7009 §2
+//     SHOULD) and the whole token family (all rotated siblings).
 func (h *OauthHandler) RevokeToken(clientID, token, tokenTypeHint string) error {
 	if clientID == "" {
 		return utils.NewInvalidRequestError("client_id is required")
@@ -781,11 +807,17 @@ func (h *OauthHandler) RevokeToken(clientID, token, tokenTypeHint string) error 
 	// Try to revoke as access token first.
 	if tokenTypeHint == "" || tokenTypeHint == "access_token" {
 		if at, err := h.accessTokenService.ValidateAccessToken(token); err == nil {
-			// RFC 7009 - 2.1: silently succeed when token belongs to another client.
+			// RFC 7009 §2.1: silently succeed when token belongs to another client.
 			if at.ClientID != clientID {
 				return nil
 			}
 			if err := h.accessTokenService.RevokeAccessToken(token); err == nil {
+				// Cascade: revoke the linked refresh token family (best-effort).
+				// Prevents the client from obtaining a new access token via the
+				// refresh grant after explicitly revoking the current one.
+				if at.RefreshFamilyID != "" {
+					_ = h.refreshTokenService.RevokeTokenFamily(at.RefreshFamilyID)
+				}
 				return nil
 			}
 		}
@@ -795,14 +827,25 @@ func (h *OauthHandler) RevokeToken(clientID, token, tokenTypeHint string) error 
 	if tokenTypeHint == "" || tokenTypeHint == "refresh_token" {
 		rt, err := h.refreshTokenService.ValidateRefreshToken(token)
 		if err != nil {
-			// RFC 7009 - 2.2: unknown / expired tokens are not an error.
+			// RFC 7009 §2.2: unknown / expired tokens are not an error.
 			return nil
 		}
-		// RFC 7009 - 2.1: silently succeed when token belongs to another client.
+		// RFC 7009 §2.1: silently succeed when token belongs to another client.
 		if rt.ClientID != clientID {
 			return nil
 		}
-		return h.refreshTokenService.RevokeRefreshToken(token)
+		if err := h.refreshTokenService.RevokeRefreshToken(token); err != nil {
+			return err
+		}
+		// Cascade: revoke the linked access token (RFC 7009 §2 SHOULD, best-effort).
+		if rt.AccessTokenRef != "" {
+			_ = h.accessTokenService.RevokeAccessToken(rt.AccessTokenRef)
+		}
+		// Revoke the whole token family so all rotated siblings are also invalidated.
+		if rt.FamilyId != "" {
+			_ = h.refreshTokenService.RevokeTokenFamily(rt.FamilyId)
+		}
+		return nil
 	}
 
 	return nil
