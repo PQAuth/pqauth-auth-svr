@@ -46,6 +46,12 @@ type OAuthConfig struct {
 	// an error.  Use this to enforce a "PQC-only" deployment policy.
 	PQCRequired bool
 
+	// StrictAlgNegotiation, when true, rejects token requests where the client
+	// sends supported_algs but none of them intersect with the server's preference
+	// order.  When false (default), the server silently falls back to its default
+	// algorithm instead of returning an error.
+	StrictAlgNegotiation bool
+
 	// PKCE configuration
 	RequirePKCE                 bool     // Require PKCE for all clients
 	AllowedCodeChallengeMethods []string // Default: ["S256", "plain"]
@@ -312,8 +318,12 @@ func (c *OAuthConfig) NegotiateSigningKey(supportedAlgs []string, clientRegister
 				return key
 			}
 		}
-		// No intersection — fall through to lower-priority levels only when
-		// the client list was provided but had no server match (best-effort).
+		// No intersection — in strict mode, reject immediately instead of
+		// silently falling back to a server-chosen algorithm.
+		if c.StrictAlgNegotiation {
+			return nil
+		}
+		// Lenient mode: fall through to lower-priority levels (best-effort).
 	}
 
 	// --- Level 2: per-client registered algorithm ---------------------------
