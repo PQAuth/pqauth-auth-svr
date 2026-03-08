@@ -252,6 +252,24 @@ func (h *OauthHandler) AuthorizeEndpoint(params *models.AuthorizationCodeRequest
 		return nil, err
 	}
 
+	// Algorithm negotiation: determine which signing algorithm to use when the token
+	// endpoint later redeems this auth code.  We do this here (at authorize time) so
+	// the negotiated result travels with the auth code and survives to the token step.
+	//
+	// Priority:
+	//  1. supported_algs from the current request params
+	//  2. Client's registered TokenSigningAlg
+	//  3. Server AlgorithmPreferenceOrder default
+	if len(params.SupportedAlgs) > 0 {
+		signingKey, algErr := h.resolveSigningKey(params.SupportedAlgs, params.ClientID)
+		if algErr != nil {
+			return nil, algErr
+		}
+		authCode.NegotiatedAlg = signingKey.Algorithm
+		// Persist NegotiatedAlg on the stored auth code record
+		_ = h.db.UpdateAuthorizationCode(authCode)
+	}
+
 	return authCode, nil
 }
 
@@ -343,10 +361,16 @@ func (h *OauthHandler) handleAuthorizationCodeGrant(params *models.TokenRequestP
 	// Parse scope
 	scope := strings.Fields(authCode.Scope)
 
-	// Get default signing key from config
-	defaultKey := h.config.GetDefaultSigningKey()
-	if defaultKey == nil {
-		return nil, utils.NewInvalidRequestError("no signing key configured")
+	// Resolve signing key via three-level negotiation.
+	// NegotiatedAlg (if set on auth code) takes priority as level-1 preference.
+	negotiationAlgs := params.SupportedAlgs
+	if authCode.NegotiatedAlg != "" {
+		// The authorize step already negotiated an algorithm — honour it.
+		negotiationAlgs = []string{authCode.NegotiatedAlg}
+	}
+	signingKey, err := h.resolveSigningKey(negotiationAlgs, client.ID)
+	if err != nil {
+		return nil, err
 	}
 
 	// Generate access token
@@ -354,7 +378,7 @@ func (h *OauthHandler) handleAuthorizationCodeGrant(params *models.TokenRequestP
 		client.ID,
 		authCode.UserID,
 		scope,
-		defaultKey.Key,
+		signingKey.Key,
 		nil,
 	)
 	if err != nil {
@@ -383,7 +407,7 @@ func (h *OauthHandler) handleAuthorizationCodeGrant(params *models.TokenRequestP
 
 	// Include OIDC ID Token when the openid scope was granted (OIDC Core - 3.1.3.3).
 	if h.config.OIDCEnabled && containsScope(scope, models.ScopeOpenID) && authCode.UserID != "" {
-		if idToken := h.generateIDToken(client.ID, authCode.UserID, scope, authCode.Nonce, accessToken.Token, defaultKey); idToken != "" {
+		if idToken := h.generateIDToken(client.ID, authCode.UserID, scope, authCode.Nonce, accessToken.Token, signingKey); idToken != "" {
 			response["id_token"] = idToken
 		}
 	}
@@ -415,10 +439,10 @@ func (h *OauthHandler) handleRefreshTokenGrant(params *models.TokenRequestParams
 		return nil, err
 	}
 
-	// Get default signing key from config
-	defaultKey := h.config.GetDefaultSigningKey()
-	if defaultKey == nil {
-		return nil, utils.NewInvalidRequestError("no signing key configured")
+	// Resolve signing key — refresh token carries the original client ID
+	signingKey, err := h.resolveSigningKey(params.SupportedAlgs, newRefreshToken.ClientID)
+	if err != nil {
+		return nil, err
 	}
 
 	// Issue new access token using the refresh token's claims
@@ -426,7 +450,7 @@ func (h *OauthHandler) handleRefreshTokenGrant(params *models.TokenRequestParams
 		newRefreshToken.ClientID,
 		newRefreshToken.UserID,
 		newRefreshToken.Scope,
-		defaultKey.Key,
+		signingKey.Key,
 		nil,
 	)
 	if err != nil {
@@ -443,7 +467,7 @@ func (h *OauthHandler) handleRefreshTokenGrant(params *models.TokenRequestParams
 
 	// Include OIDC ID Token when the openid scope was granted (OIDC Core - 12).
 	if h.config.OIDCEnabled && containsScope(newRefreshToken.Scope, models.ScopeOpenID) && newRefreshToken.UserID != "" {
-		if idToken := h.generateIDToken(newRefreshToken.ClientID, newRefreshToken.UserID, newRefreshToken.Scope, "", accessToken.Token, defaultKey); idToken != "" {
+		if idToken := h.generateIDToken(newRefreshToken.ClientID, newRefreshToken.UserID, newRefreshToken.Scope, "", accessToken.Token, signingKey); idToken != "" {
 			response["id_token"] = idToken
 		}
 	}
@@ -483,12 +507,12 @@ func (h *OauthHandler) handleClientCredentialsGrant(params *models.TokenRequestP
 		}
 	}
 
-	defaultKey := h.config.GetDefaultSigningKey()
-	if defaultKey == nil {
-		return nil, utils.NewInvalidRequestError("no signing key configured")
+	signingKey, err := h.resolveSigningKey(params.SupportedAlgs, client.ID)
+	if err != nil {
+		return nil, err
 	}
 
-	accessToken, err := h.clientCredentialsService.GenerateToken(client.ID, scope, defaultKey.Key)
+	accessToken, err := h.clientCredentialsService.GenerateToken(client.ID, scope, signingKey.Key)
 	if err != nil {
 		return nil, err
 	}
@@ -530,12 +554,12 @@ func (h *OauthHandler) handleDeviceCodeGrant(params *models.TokenRequestParams) 
 		scope = h.config.DefaultScopes
 	}
 
-	defaultKey := h.config.GetDefaultSigningKey()
-	if defaultKey == nil {
-		return nil, utils.NewInvalidRequestError("no signing key configured")
+	signingKey, err := h.resolveSigningKey(params.SupportedAlgs, client.ID)
+	if err != nil {
+		return nil, err
 	}
 
-	accessToken, err := h.accessTokenService.GenerateAccessToken(client.ID, dc.UserID, scope, defaultKey.Key, nil)
+	accessToken, err := h.accessTokenService.GenerateAccessToken(client.ID, dc.UserID, scope, signingKey.Key, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -557,7 +581,7 @@ func (h *OauthHandler) handleDeviceCodeGrant(params *models.TokenRequestParams) 
 
 	// Include OIDC ID Token when the openid scope was granted (OIDC Core - 3.1.3.3).
 	if h.config.OIDCEnabled && containsScope(scope, models.ScopeOpenID) && dc.UserID != "" {
-		if idToken := h.generateIDToken(client.ID, dc.UserID, scope, "", accessToken.Token, defaultKey); idToken != "" {
+		if idToken := h.generateIDToken(client.ID, dc.UserID, scope, "", accessToken.Token, signingKey); idToken != "" {
 			response["id_token"] = idToken
 		}
 	}
@@ -616,12 +640,12 @@ func (h *OauthHandler) handleJWTBearerGrant(params *models.TokenRequestParams) (
 		scope = h.config.DefaultScopes
 	}
 
-	defaultKey := h.config.GetDefaultSigningKey()
-	if defaultKey == nil {
-		return nil, utils.NewInvalidRequestError("no signing key configured")
+	signingKey, err := h.resolveSigningKey(params.SupportedAlgs, client.ID)
+	if err != nil {
+		return nil, err
 	}
 
-	accessToken, err := h.accessTokenService.GenerateAccessToken(client.ID, userID, scope, defaultKey.Key, nil)
+	accessToken, err := h.accessTokenService.GenerateAccessToken(client.ID, userID, scope, signingKey.Key, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -648,9 +672,9 @@ func (h *OauthHandler) handleTokenExchangeGrant(params *models.TokenRequestParam
 		return nil, err
 	}
 
-	defaultKey := h.config.GetDefaultSigningKey()
-	if defaultKey == nil {
-		return nil, utils.NewInvalidRequestError("no signing key configured")
+	signingKey, err := h.resolveSigningKey(params.SupportedAlgs, result.ClientID)
+	if err != nil {
+		return nil, err
 	}
 
 	// Issue the actual signed access token using the parameters derived by the exchange service.
@@ -659,7 +683,7 @@ func (h *OauthHandler) handleTokenExchangeGrant(params *models.TokenRequestParam
 		result.ClientID,
 		result.UserID,
 		result.Scope,
-		defaultKey.Key,
+		signingKey.Key,
 		result.ExtraClaims,
 	)
 	if err != nil {
@@ -973,18 +997,37 @@ func (h *OauthHandler) DiscoveryEndpoint(endpoints *config.DiscoveryEndpoints) *
 		endpoints = &config.DiscoveryEndpoints{}
 	}
 
-	// Collect the signing algorithms from configured keys.
+	// Collect the signing algorithms from configured keys in server preference order.
+	// Using preference order (not map iteration) ensures the advertised list is ordered.
+	preferredOrder := h.config.AlgorithmPreferenceOrder
+	if len(preferredOrder) == 0 {
+		preferredOrder = h.config.AllowedAlgorithms
+	}
 	algSet := make(map[string]struct{})
 	for _, k := range h.config.SigningKeys {
 		algSet[k.Algorithm] = struct{}{}
 	}
-	idTokenAlgs := make([]string, 0, len(algSet))
-	for alg := range algSet {
-		idTokenAlgs = append(idTokenAlgs, alg)
+	// Build signingAlgs respecting server preference order, only including algs with keys.
+	var signingAlgs []string
+	for _, alg := range preferredOrder {
+		if _, hasKey := algSet[alg]; hasKey {
+			signingAlgs = append(signingAlgs, alg)
+		}
 	}
+	// Fallback: if no configured key matched, include all alg-set entries.
+	if len(signingAlgs) == 0 {
+		for alg := range algSet {
+			signingAlgs = append(signingAlgs, alg)
+		}
+	}
+	// For OIDC id_token_signing_alg_values_supported use same list.
+	idTokenAlgs := signingAlgs
 	if len(idTokenAlgs) == 0 {
 		idTokenAlgs = h.config.AllowedAlgorithms
 	}
+
+	// Derive PQC subset.
+	pqcAlgs := cryptography.FilterPQCAlgorithms(signingAlgs)
 
 	// Build the list of enabled grant types.
 	grantTypes := []string{
@@ -1022,6 +1065,11 @@ func (h *OauthHandler) DiscoveryEndpoint(endpoints *config.DiscoveryEndpoints) *
 		CodeChallengeMethodsSupported:              h.config.AllowedCodeChallengeMethods,
 		ScopesSupported:                            h.config.DefaultScopes,
 		RequestURIParameterSupported:               h.config.AllowPAR,
+
+		// PQAuth algorithm negotiation extensions
+		SigningAlgValuesSupported: signingAlgs,
+		PQCAlgorithmsSupported:    pqcAlgs,
+		PQCRequired:               h.config.PQCRequired,
 	}
 
 	// PAR (RFC 9126)
@@ -1086,6 +1134,45 @@ func (h *OauthHandler) generateIDToken(clientID, userID string, scope []string, 
 
 	idToken, _ := h.oidcService.GenerateIDToken(params, signingKey.Key)
 	return idToken
+}
+
+// resolveSigningKey selects the signing key for an outgoing token using the
+// three-level algorithm negotiation hierarchy:
+//
+//  1. supportedAlgs — algorithms the client declared it supports in this request
+//     (from supported_algs query/form parameter or stored NegotiatedAlg on auth code)
+//  2. clientID — per-client registered preference (Client.TokenSigningAlg in the DB)
+//  3. server AlgorithmPreferenceOrder / default — global server fallback
+//
+// Returns an error when PQCRequired is set and the negotiated algorithm is classical,
+// or when no signing key is configured at all.
+func (h *OauthHandler) resolveSigningKey(supportedAlgs []string, clientID string) (*config.JWTKeyConfig, error) {
+	// Look up the client's registered algorithm preference (level 2).
+	// A missing client is not fatal here — the caller already validated the client.
+	clientRegisteredAlg := ""
+	if clientID != "" {
+		if c, err := h.clientService.GetClient(clientID); err == nil && c != nil {
+			clientRegisteredAlg = c.TokenSigningAlg
+		}
+	}
+
+	key := h.config.NegotiateSigningKey(supportedAlgs, clientRegisteredAlg)
+	if key == nil {
+		if h.config.PQCRequired && len(supportedAlgs) > 0 {
+			return nil, &utils.OAuthError{
+				Code:        utils.ErrorInvalidRequest,
+				Description: "token signing algorithm negotiation failed: no post-quantum algorithm in common",
+			}
+		}
+		if len(h.config.SigningKeys) == 0 {
+			return nil, utils.NewInvalidRequestError("no signing key configured")
+		}
+		return nil, &utils.OAuthError{
+			Code:        utils.ErrorInvalidRequest,
+			Description: "token signing algorithm negotiation failed: no common algorithm found",
+		}
+	}
+	return key, nil
 }
 
 // containsScope reports whether scope is present in scopes.
