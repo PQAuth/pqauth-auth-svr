@@ -14,8 +14,9 @@ import (
 // IAccessTokenService defines the interface for access token operations
 type IAccessTokenService interface {
 	// GenerateAccessToken creates a new access token.
+	// keyID is the key identifier that will be embedded in the JWT header (kid claim).
 	// extraClaims are merged into the JWT payload (may be nil).
-	GenerateAccessToken(clientID, userID string, scope []string, signingKey *jwt.SigningKey, extraClaims map[string]any) (*models.AccessToken, error)
+	GenerateAccessToken(clientID, userID string, scope []string, signingKey *jwt.SigningKey, keyID string, extraClaims map[string]any) (*models.AccessToken, error)
 
 	// ValidateAccessToken validates an access token
 	ValidateAccessToken(token string) (*models.AccessToken, error)
@@ -65,12 +66,15 @@ func NewAccessTokenService(
 }
 
 // GenerateAccessToken creates a new access token.
+// keyID is embedded in the JWT header as the "kid" (key ID) parameter so that
+// resource servers using JWKS verification can look up the correct public key.
 // extraClaims are merged into the JWT payload before signing (may be nil).
 // Standard claims (sub, client_id, scope, iss, exp) take precedence over extraClaims.
 func (s *AccessTokenService) GenerateAccessToken(
 	clientID, userID string,
 	scope []string,
 	signingKey *jwt.SigningKey,
+	keyID string,
 	extraClaims map[string]any,
 ) (*models.AccessToken, error) {
 	now := time.Now()
@@ -85,10 +89,11 @@ func (s *AccessTokenService) GenerateAccessToken(
 	payload["client_id"] = clientID
 	payload["scope"] = strings.Join(scope, " ")
 
-	// JWT options
+	// JWT options — include kid so resource servers can look up the right JWKS key.
 	options := &jwt.JWTOptions{
 		Issuer:    s.config.Issuer,
 		ExpiresIn: s.config.TokenDuration,
+		KeyID:     keyID,
 	}
 
 	// Add audience if configured

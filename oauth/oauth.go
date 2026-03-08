@@ -379,6 +379,7 @@ func (h *OauthHandler) handleAuthorizationCodeGrant(params *models.TokenRequestP
 		authCode.UserID,
 		scope,
 		signingKey.Key,
+		signingKey.KeyID,
 		nil,
 	)
 	if err != nil {
@@ -452,6 +453,7 @@ func (h *OauthHandler) handleRefreshTokenGrant(params *models.TokenRequestParams
 		newRefreshToken.UserID,
 		newRefreshToken.Scope,
 		signingKey.Key,
+		signingKey.KeyID,
 		nil,
 	)
 	if err != nil {
@@ -516,7 +518,7 @@ func (h *OauthHandler) handleClientCredentialsGrant(params *models.TokenRequestP
 		return nil, err
 	}
 
-	accessToken, err := h.clientCredentialsService.GenerateToken(client.ID, scope, signingKey.Key)
+	accessToken, err := h.clientCredentialsService.GenerateToken(client.ID, scope, signingKey.Key, signingKey.KeyID)
 	if err != nil {
 		return nil, err
 	}
@@ -563,7 +565,7 @@ func (h *OauthHandler) handleDeviceCodeGrant(params *models.TokenRequestParams) 
 		return nil, err
 	}
 
-	accessToken, err := h.accessTokenService.GenerateAccessToken(client.ID, dc.UserID, scope, signingKey.Key, nil)
+	accessToken, err := h.accessTokenService.GenerateAccessToken(client.ID, dc.UserID, scope, signingKey.Key, signingKey.KeyID, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -650,7 +652,7 @@ func (h *OauthHandler) handleJWTBearerGrant(params *models.TokenRequestParams) (
 		return nil, err
 	}
 
-	accessToken, err := h.accessTokenService.GenerateAccessToken(client.ID, userID, scope, signingKey.Key, nil)
+	accessToken, err := h.accessTokenService.GenerateAccessToken(client.ID, userID, scope, signingKey.Key, signingKey.KeyID, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -689,6 +691,7 @@ func (h *OauthHandler) handleTokenExchangeGrant(params *models.TokenRequestParam
 		result.UserID,
 		result.Scope,
 		signingKey.Key,
+		signingKey.KeyID,
 		result.ExtraClaims,
 	)
 	if err != nil {

@@ -11,8 +11,9 @@ import (
 // IClientCredentialsService defines the interface for the client credentials grant
 type IClientCredentialsService interface {
 	// GenerateToken issues an access token for a client acting on its own behalf.
+	// keyID is the signing key identifier embedded in the JWT header (kid claim).
 	// userID is intentionally empty for client credentials tokens (no resource owner).
-	GenerateToken(clientID string, scope []string, signingKey *jwt.SigningKey) (*models.AccessToken, error)
+	GenerateToken(clientID string, scope []string, signingKey *jwt.SigningKey, keyID string) (*models.AccessToken, error)
 }
 
 // ClientCredentialsService implements the client credentials grant
@@ -29,7 +30,7 @@ func NewClientCredentialsService(accessTokenService access.IAccessTokenService) 
 
 // GenerateToken issues an access token for a confidential client acting as itself.
 // The userID is empty because there is no resource owner in the client credentials flow.
-func (s *ClientCredentialsService) GenerateToken(clientID string, scope []string, signingKey *jwt.SigningKey) (*models.AccessToken, error) {
+func (s *ClientCredentialsService) GenerateToken(clientID string, scope []string, signingKey *jwt.SigningKey, keyID string) (*models.AccessToken, error) {
 	// userID is empty — client credentials tokens have no resource owner subject
-	return s.accessTokenService.GenerateAccessToken(clientID, "", scope, signingKey, nil)
+	return s.accessTokenService.GenerateAccessToken(clientID, "", scope, signingKey, keyID, nil)
 }
