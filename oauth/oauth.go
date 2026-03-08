@@ -33,8 +33,8 @@ type OauthHandler struct {
 	cache interfaces.ICacheDB
 
 	// JWT components
-	jwt        jwt.JWTHelper
-	jwks       jwt.JWKSManager
+	jwt  jwt.JWTHelper
+	jwks jwt.JWKSManager
 	// OAuth services
 	clientService            client.IClientService
 	userService              user.IUserService
@@ -1144,8 +1144,9 @@ func (h *OauthHandler) generateIDToken(clientID, userID string, scope []string, 
 //  2. clientID — per-client registered preference (Client.TokenSigningAlg in the DB)
 //  3. server AlgorithmPreferenceOrder / default — global server fallback
 //
-// Returns an error when PQCRequired is set and the negotiated algorithm is classical,
-// or when no signing key is configured at all.
+// Returns an error when StrictAlgNegotiation is set and supported_algs has no
+// intersection with the server's preference order, when PQCRequired is set and
+// the negotiated algorithm is classical, or when no signing key is configured.
 func (h *OauthHandler) resolveSigningKey(supportedAlgs []string, clientID string) (*config.JWTKeyConfig, error) {
 	// Look up the client's registered algorithm preference (level 2).
 	// A missing client is not fatal here — the caller already validated the client.
@@ -1158,6 +1159,12 @@ func (h *OauthHandler) resolveSigningKey(supportedAlgs []string, clientID string
 
 	key := h.config.NegotiateSigningKey(supportedAlgs, clientRegisteredAlg)
 	if key == nil {
+		if h.config.StrictAlgNegotiation && len(supportedAlgs) > 0 {
+			return nil, &utils.OAuthError{
+				Code:        utils.ErrorInvalidRequest,
+				Description: "token signing algorithm negotiation failed: none of [" + strings.Join(supportedAlgs, ", ") + "] are supported by this server",
+			}
+		}
 		if h.config.PQCRequired && len(supportedAlgs) > 0 {
 			return nil, &utils.OAuthError{
 				Code:        utils.ErrorInvalidRequest,
