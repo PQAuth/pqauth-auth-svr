@@ -340,7 +340,7 @@ func (s *PKCEService) validatePKCEParams(params *models.AuthorizationCodeRequest
 		}
 
 		// Validate code_challenge format
-		if err := s.validateCodeChallenge(params.CodeChallenge); err != nil {
+		if err := s.validateCodeChallenge(params.CodeChallenge, params.CodeChallengeMethod); err != nil {
 			return err
 		}
 	}
@@ -360,7 +360,7 @@ func (s *PKCEService) validatePKCEParams(params *models.AuthorizationCodeRequest
 //   plain                        → same length as verifier (43–128 chars)
 //
 // We only enforce non-empty and an absolute upper bound of 128 characters.
-func (s *PKCEService) validateCodeChallenge(challenge string) error {
+func (s *PKCEService) validateCodeChallenge(challenge, method string) error {
 	if len(challenge) == 0 || len(challenge) > 128 {
 		return &utils.OAuthError{
 			Code:        "invalid_request",
@@ -368,10 +368,12 @@ func (s *PKCEService) validateCodeChallenge(challenge string) error {
 		}
 	}
 
-	// Reject characters outside the base64url alphabet early; the server would
-	// detect the mismatch during verifier validation anyway, but an explicit error
-	// here gives a clearer diagnostic.
-	if !isBase64URL(challenge) {
+	// For hashed methods the challenge is base64url-encoded output — validate it.
+	// For "plain" the challenge is the raw code_verifier, which follows the RFC 7636
+	// §4.1 unreserved-character alphabet (A-Z a-z 0-9 - . _ ~).  The characters '.'
+	// and '~' are valid verifier chars but are NOT valid base64url, so applying the
+	// base64url check here would incorrectly reject valid plain challenges.
+	if method != "PLAIN" && !isBase64URL(challenge) {
 		return &utils.OAuthError{
 			Code:        "invalid_request",
 			Description: "code_challenge must be base64url encoded",
