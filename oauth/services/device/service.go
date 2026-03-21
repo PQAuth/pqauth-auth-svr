@@ -264,6 +264,10 @@ func (s *DeviceService) DenyDeviceCode(userCode string) error {
 		return utils.NewExpiredTokenError("user code has expired")
 	}
 
+	if dc.Used || dc.Denied || dc.Authorized {
+		return utils.NewInvalidGrantError("user code is no longer valid")
+	}
+
 	dc.Denied = true
 	if err := s.db.UpdateDeviceCode(dc); err != nil {
 		return &utils.OAuthError{
@@ -284,6 +288,11 @@ func (s *DeviceService) RevokeDeviceCode(deviceCode string) error {
 	dc, err := s.db.GetDeviceCode(deviceCode)
 	if err != nil {
 		// Already gone — treat as success per RFC 7009 semantics
+		return nil
+	}
+
+	// Idempotent for terminal states
+	if dc.Used || dc.Denied {
 		return nil
 	}
 
@@ -316,11 +325,15 @@ func (s *DeviceService) checkAndUpdatePollInterval(deviceCode string) error {
 		}
 	}
 
-	// Update last poll timestamp
+	// Update last poll timestamp. If this fails the polling interval cannot be
+	// enforced for this request, which would allow the client to bypass the rate
+	// limit. Return server_error so the client retries rather than skipping the check.
 	nowBytes, _ := time.Now().MarshalText()
-	_ = s.cache.SetString(context.Background(), cacheKey, string(nowBytes), &interfaces.CacheOptions{
+	if err := s.cache.SetString(context.Background(), cacheKey, string(nowBytes), &interfaces.CacheOptions{
 		TTL: int(s.config.CodeDuration.Seconds()),
-	})
+	}); err != nil {
+		return &utils.OAuthError{Code: utils.ErrorServerError, Description: "failed to update polling interval"}
+	}
 
 	return nil
 }

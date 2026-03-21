@@ -1,6 +1,7 @@
 package oauth
 
 import (
+	"context"
 	"strings"
 	"time"
 
@@ -94,7 +95,7 @@ func NewOAuthHandler(
 
 	refreshConfig := &refresh.RefreshTokenConfig{
 		TokenDuration:     cfg.RefreshTokenDuration,
-		RotateOnUse:       cfg.AllowRefreshToken,
+		RotateOnUse:       cfg.RotateRefreshToken,
 		RevokeOldToken:    cfg.RevokeOldRefreshToken,
 		RevokeTokenFamily: true,
 		TokenIDLength:     32,
@@ -110,6 +111,9 @@ func NewOAuthHandler(
 		ClockTolerance:    30 * time.Second,
 		RequireJTI:        true,
 		AllowedAlgorithms: cfg.AllowedAlgorithms,
+		// JTI validator: check uniqueness via cache to prevent assertion replay (RFC 7523 §2.1).
+		// The JTI is stored for MaxAssertionAge so replays within that window are rejected.
+		JTIValidator: buildJTIValidator(cache, 5*time.Minute),
 	}
 	clientAssertionService, err := authorization.NewClientAssertionVerificationService(jwtHelper, clientAssertionVerificationConfig)
 	if err != nil {
@@ -266,8 +270,12 @@ func (h *OauthHandler) AuthorizeEndpoint(params *models.AuthorizationCodeRequest
 			return nil, algErr
 		}
 		authCode.NegotiatedAlg = signingKey.Algorithm
-		// Persist NegotiatedAlg on the stored auth code record
-		_ = h.db.UpdateAuthorizationCode(authCode)
+		// Persist NegotiatedAlg so the token endpoint honours the same algorithm.
+		// Failure here means the token endpoint would re-negotiate and may select
+		// a different algorithm than the client declared support for.
+		if err := h.db.UpdateAuthorizationCode(authCode); err != nil {
+			return nil, utils.NewServerError("failed to persist negotiated algorithm")
+		}
 	}
 
 	return authCode, nil
@@ -283,10 +291,10 @@ func (h *OauthHandler) AuthorizeEndpoint(params *models.AuthorizationCodeRequest
 //   - urn:ietf:params:oauth:grant-type:token-exchange     (RFC 8693)
 func (h *OauthHandler) TokenEndpoint(params *models.TokenRequestParams) (map[string]any, error) {
 	// Validate that the client is permitted to use the requested grant type.
-	// This check is skipped for device_code (validated by deviceService) and
-	// jwt-bearer (client is identified via the assertion iss claim).
+	// jwt-bearer is skipped here because the client is identified from the assertion
+	// iss claim (params.ClientID may be empty); grant type is checked inside the handler
+	// after the client is resolved.
 	if params.ClientID != "" &&
-		params.GrantType != "urn:ietf:params:oauth:grant-type:device_code" &&
 		params.GrantType != "urn:ietf:params:oauth:grant-type:jwt-bearer" {
 		if err := h.validateClientGrantType(params.ClientID, params.GrantType); err != nil {
 			return nil, err
@@ -409,7 +417,11 @@ func (h *OauthHandler) handleAuthorizationCodeGrant(params *models.TokenRequestP
 
 	// Include OIDC ID Token when the openid scope was granted (OIDC Core - 3.1.3.3).
 	if h.config.OIDCEnabled && containsScope(scope, models.ScopeOpenID) && authCode.UserID != "" {
-		if idToken := h.generateIDToken(client.ID, authCode.UserID, scope, authCode.Nonce, accessToken.Token, signingKey); idToken != "" {
+		idToken, err := h.generateIDToken(client.ID, authCode.UserID, scope, authCode.Nonce, accessToken.Token, signingKey)
+		if err != nil {
+			return nil, err
+		}
+		if idToken != "" {
 			response["id_token"] = idToken
 		}
 	}
@@ -473,7 +485,11 @@ func (h *OauthHandler) handleRefreshTokenGrant(params *models.TokenRequestParams
 
 	// Include OIDC ID Token when the openid scope was granted (OIDC Core - 12).
 	if h.config.OIDCEnabled && containsScope(newRefreshToken.Scope, models.ScopeOpenID) && newRefreshToken.UserID != "" {
-		if idToken := h.generateIDToken(newRefreshToken.ClientID, newRefreshToken.UserID, newRefreshToken.Scope, "", accessToken.Token, signingKey); idToken != "" {
+		idToken, err := h.generateIDToken(newRefreshToken.ClientID, newRefreshToken.UserID, newRefreshToken.Scope, "", accessToken.Token, signingKey)
+		if err != nil {
+			return nil, err
+		}
+		if idToken != "" {
 			response["id_token"] = idToken
 		}
 	}
@@ -588,14 +604,22 @@ func (h *OauthHandler) handleDeviceCodeGrant(params *models.TokenRequestParams) 
 
 	// Include OIDC ID Token when the openid scope was granted (OIDC Core - 3.1.3.3).
 	if h.config.OIDCEnabled && containsScope(scope, models.ScopeOpenID) && dc.UserID != "" {
-		if idToken := h.generateIDToken(client.ID, dc.UserID, scope, "", accessToken.Token, signingKey); idToken != "" {
+		idToken, err := h.generateIDToken(client.ID, dc.UserID, scope, "", accessToken.Token, signingKey)
+		if err != nil {
+			return nil, err
+		}
+		if idToken != "" {
 			response["id_token"] = idToken
 		}
 	}
 
-	// Mark device code as consumed
+	// Mark device code as consumed. This must succeed before returning the
+	// token — an unused device code could be replayed to obtain another token
+	// (RFC 8628 - 3.4 requires single-use).
 	dc.Used = true
-	_ = h.db.UpdateDeviceCode(dc)
+	if err := h.db.UpdateDeviceCode(dc); err != nil {
+		return nil, utils.NewServerError("failed to mark device code as consumed")
+	}
 
 	return response, nil
 }
@@ -629,6 +653,13 @@ func (h *OauthHandler) handleJWTBearerGrant(params *models.TokenRequestParams) (
 	client, err := h.clientService.GetClient(claims.Issuer)
 	if err != nil {
 		return nil, utils.NewInvalidClientError("client identified by iss not found")
+	}
+
+	// Validate the client is permitted to use the jwt-bearer grant type.
+	// Done here (not at TokenEndpoint) because params.ClientID may be empty and
+	// the client identity comes from the assertion iss claim.
+	if err := h.validateClientGrantType(client.ID, params.GrantType); err != nil {
+		return nil, err
 	}
 
 	// Determine user subject
@@ -1007,7 +1038,7 @@ func (h *OauthHandler) ValidateClientAssertion(clientID, assertion, tokenEndpoin
 	// - Expiration is not in the past (RequireExp: true)
 	_, err = h.jwt.VerifyWithJWKS(assertion, h.jwks, validationOpts)
 	if err != nil {
-		return nil, utils.NewInvalidClientError("invalid client assertion: " + err.Error())
+		return nil, utils.NewInvalidClientError("client_assertion is invalid")
 	}
 
 	// All validations passed, return the authenticated client
@@ -1149,11 +1180,12 @@ func (h *OauthHandler) DiscoveryEndpoint(endpoints *config.DiscoveryEndpoints) *
 }
 
 // generateIDToken is an internal helper that builds and signs an OIDC ID Token.
-// Returns an empty string (non-fatal) if OIDC is disabled, no signing key is available,
-// or ID token generation fails — the caller logs and continues.
-func (h *OauthHandler) generateIDToken(clientID, userID string, scope []string, nonce, accessToken string, signingKey *config.JWTKeyConfig) string {
+// Returns an empty string with no error only when OIDC is disabled or signingKey
+// is nil (legitimate "no ID token" cases). Returns an error if signing fails so
+// callers can fail the token response rather than silently omitting the id_token.
+func (h *OauthHandler) generateIDToken(clientID, userID string, scope []string, nonce, accessToken string, signingKey *config.JWTKeyConfig) (string, error) {
 	if !h.config.OIDCEnabled || signingKey == nil {
-		return ""
+		return "", nil
 	}
 
 	dur := h.config.OIDCIDTokenDuration
@@ -1178,8 +1210,11 @@ func (h *OauthHandler) generateIDToken(clientID, userID string, scope []string, 
 		}
 	}
 
-	idToken, _ := h.oidcService.GenerateIDToken(params, signingKey.Key)
-	return idToken
+	idToken, err := h.oidcService.GenerateIDToken(params, signingKey.Key)
+	if err != nil {
+		return "", utils.NewServerError("failed to generate ID token")
+	}
+	return idToken, nil
 }
 
 // resolveSigningKey selects the signing key for an outgoing token using the
@@ -1226,6 +1261,29 @@ func (h *OauthHandler) resolveSigningKey(supportedAlgs []string, clientID string
 		}
 	}
 	return key, nil
+}
+
+// buildJTIValidator returns a JTI uniqueness checker backed by the cache.
+// On first use, the JTI is stored with the given TTL and true is returned.
+// On subsequent calls with the same JTI, false is returned (replay detected).
+// If the cache is nil, uniqueness is not enforced (presence-only check remains).
+func buildJTIValidator(cache interfaces.ICacheDB, ttl time.Duration) func(string) (bool, error) {
+	if cache == nil {
+		return nil
+	}
+	return func(jti string) (bool, error) {
+		ctx := context.Background()
+		key := "assertion_jti:" + jti
+		if existing, err := cache.GetString(ctx, key); err == nil && existing != "" {
+			return false, nil // JTI already seen — replay attack
+		}
+		if err := cache.SetString(ctx, key, "1", &interfaces.CacheOptions{
+			TTL: int(ttl.Seconds()),
+		}); err != nil {
+			return false, err
+		}
+		return true, nil
+	}
 }
 
 // containsScope reports whether scope is present in scopes.

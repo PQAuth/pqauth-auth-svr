@@ -1,7 +1,6 @@
 package authorization
 
 import (
-	"fmt"
 	"time"
 
 	"github.com/PQAuth/pqauth-core/cryptography"
@@ -81,7 +80,7 @@ func (s *PARService) PushAuthorizationRequest(clientID string, params *models.Au
 	// Generate a unique random token for the request_uri
 	token, err := s.crypto.GenerateRandomString(32)
 	if err != nil {
-		return nil, fmt.Errorf("failed to generate request_uri token: %w", err)
+		return nil, utils.NewServerError("failed to generate request_uri token")
 	}
 	requestURI := s.config.RequestURIPrefix + token
 
@@ -98,7 +97,7 @@ func (s *PARService) PushAuthorizationRequest(clientID string, params *models.Au
 	}
 
 	if err := s.db.StorePushedAuthRequest(req); err != nil {
-		return nil, fmt.Errorf("failed to store pushed auth request: %w", err)
+		return nil, utils.NewServerError("failed to store pushed auth request")
 	}
 
 	return &models.PushedAuthorizationResponse{
@@ -140,7 +139,7 @@ func (s *PARService) ResolvePushedRequest(requestURI string, clientID string) (*
 	// Mark as used
 	req.Used = true
 	if err := s.db.UpdatePushedAuthRequest(req); err != nil {
-		return nil, fmt.Errorf("failed to mark pushed auth request as used: %w", err)
+		return nil, utils.NewServerError("failed to mark pushed auth request as used")
 	}
 
 	return req.Params, nil

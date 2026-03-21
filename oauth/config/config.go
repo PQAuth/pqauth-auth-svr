@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"time"
 
 	"github.com/PQAuth/pqauth-core/cryptography"
@@ -59,7 +60,8 @@ type OAuthConfig struct {
 	// Security settings
 	RequireState          bool // Require state parameter for CSRF protection
 	AllowPublicClients    bool // Allow public clients without client_secret
-	AllowRefreshToken     bool // Enable refresh token rotation
+	AllowRefreshToken     bool // Issue refresh tokens in token responses
+	RotateRefreshToken    bool // Rotate refresh token on each use (default: true)
 	RevokeOldRefreshToken bool // Revoke old refresh token on rotation (default: true)
 
 	// Scope configuration
@@ -108,6 +110,7 @@ func DefaultOAuthConfig() *OAuthConfig {
 		RequireState:          true,
 		AllowPublicClients:    true,
 		AllowRefreshToken:     true,
+		RotateRefreshToken:    true,
 		RevokeOldRefreshToken: true,
 
 		DefaultScopes:                 []string{"openid"},
@@ -203,6 +206,24 @@ func (c *OAuthConfig) Validate() error {
 	}
 	if !hasDefault && len(c.SigningKeys) > 0 {
 		c.SigningKeys[0].IsDefault = true
+	}
+
+	// Validate that every signing key's algorithm is in AllowedAlgorithms.
+	// A key that uses an unallowed algorithm would be used for signing but
+	// rejected during verification, causing all issued tokens to be invalid.
+	if len(c.AllowedAlgorithms) > 0 {
+		allowedSet := make(map[string]bool, len(c.AllowedAlgorithms))
+		for _, alg := range c.AllowedAlgorithms {
+			allowedSet[alg] = true
+		}
+		for _, key := range c.SigningKeys {
+			if !allowedSet[key.Algorithm] {
+				return &utils.OAuthError{
+					Code:        "invalid_configuration",
+					Description: fmt.Sprintf("signing key %q uses algorithm %q which is not in AllowedAlgorithms", key.KeyID, key.Algorithm),
+				}
+			}
+		}
 	}
 
 	return nil

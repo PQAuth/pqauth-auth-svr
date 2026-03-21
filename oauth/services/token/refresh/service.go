@@ -118,10 +118,12 @@ func (s *RefreshTokenService) ValidateRefreshToken(tokenID string) (*models.Refr
 
 	// Check if token is revoked
 	if refreshToken.Revoked {
-		// If token reuse is detected and RevokeTokenFamily is enabled
+		// Token reuse detected — revoke the entire family so all sibling tokens
+		// are invalidated before returning an error to the caller.
 		if s.config.RevokeTokenFamily {
-			// Revoke entire token family
-			s.RevokeTokenFamily(refreshToken.FamilyId)
+			if err := s.RevokeTokenFamily(refreshToken.FamilyId); err != nil {
+				return nil, err
+			}
 		}
 		return nil, utils.NewInvalidTokenError("refresh token has been revoked")
 	}
@@ -204,8 +206,16 @@ func (s *RefreshTokenService) RotateRefreshToken(oldTokenID, clientID string) (*
 	}
 
 	if s.config.RevokeOldToken {
-		// Best-effort — new token is already stored so don't fail the rotation
-		s.RevokeRefreshToken(oldTokenID)
+		if err := s.RevokeRefreshToken(oldTokenID); err != nil {
+			// Attempt to roll back the new token so the client can safely retry
+			// with the old token. If rollback also fails (e.g. sustained DB outage),
+			// both tokens are active — signal this with server_error so the caller
+			// knows the issue is internal, not a client mistake.
+			if rbErr := s.RevokeRefreshToken(newTokenID); rbErr != nil {
+				return nil, utils.NewServerError("token rotation failed and rollback failed")
+			}
+			return nil, utils.NewInvalidRequestError("failed to revoke old refresh token")
+		}
 	}
 
 	return newToken, nil

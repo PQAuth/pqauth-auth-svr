@@ -2,7 +2,6 @@ package authorization
 
 import (
 	"context"
-	"fmt"
 
 	"github.com/PQAuth/pqauth-core/jwt"
 	"github.com/PQAuth/pqauth-core/models"
@@ -82,7 +81,7 @@ func (s *ClientAssertionVerificationService) Verify(ctx context.Context, asserti
 	if err != nil {
 		return "", &models.AssertionError{
 			Code:        "invalid_client",
-			Description: fmt.Sprintf("failed to decode client assertion: %v", err),
+			Description: "client_assertion is malformed",
 		}
 	}
 
@@ -116,7 +115,7 @@ func (s *ClientAssertionVerificationService) Verify(ctx context.Context, asserti
 	if err != nil {
 		return "", &models.AssertionError{
 			Code:        "invalid_client",
-			Description: fmt.Sprintf("client assertion verification failed: %v", err),
+			Description: "client_assertion signature or claims are invalid",
 		}
 	}
 
@@ -160,7 +159,7 @@ func (s *ClientAssertionVerificationService) VerifyWithClientID(ctx context.Cont
 	if clientID != expectedClientID {
 		return &models.AssertionError{
 			Code:        "invalid_client",
-			Description: fmt.Sprintf("client_id mismatch: expected %s, got %s", expectedClientID, clientID),
+			Description: "client_assertion does not match the provided client_id",
 		}
 	}
 
@@ -209,7 +208,7 @@ func (s *ClientAssertionVerificationService) validateRequiredClaims(verifiedJWT 
 	if payload.Issuer != payload.Subject {
 		return &models.AssertionError{
 			Code:        "invalid_client",
-			Description: fmt.Sprintf("'iss' and 'sub' claims must match: iss=%s, sub=%s", payload.Issuer, payload.Subject),
+			Description: "'iss' and 'sub' claims must match",
 		}
 	}
 
@@ -233,7 +232,7 @@ func (s *ClientAssertionVerificationService) validateRequiredClaims(verifiedJWT 
 	if !found {
 		return &models.AssertionError{
 			Code:        "invalid_client",
-			Description: fmt.Sprintf("invalid 'aud' claim: expected %s", s.config.Audience),
+			Description: "invalid 'aud' claim",
 		}
 	}
 
@@ -275,13 +274,13 @@ func (s *ClientAssertionVerificationService) validateJTI(jti string) error {
 		if err != nil {
 			return &models.AssertionError{
 				Code:        "server_error",
-				Description: fmt.Sprintf("failed to validate jti: %v", err),
+				Description: "server error while validating client assertion",
 			}
 		}
 		if !valid {
 			return &models.AssertionError{
 				Code:        "invalid_client",
-				Description: "client assertion 'jti' has already been used (replay attack detected)",
+				Description: "client assertion 'jti' has already been used",
 			}
 		}
 	}
