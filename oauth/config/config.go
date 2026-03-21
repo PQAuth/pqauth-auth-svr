@@ -3,6 +3,7 @@ package config
 import (
 	"time"
 
+	"github.com/PQAuth/pqauth-core/cryptography"
 	"github.com/PQAuth/pqauth-core/jwt"
 	"github.com/PQAuth/pqauth-svr-core/utils"
 )
@@ -30,6 +31,26 @@ type OAuthConfig struct {
 	SigningKeys       []*JWTKeyConfig // Multiple signing keys for different algorithms
 	DefaultKeyID      string          // Default key ID to use if not specified
 	AllowedAlgorithms []string        // Algorithms allowed for token verification
+
+	// Algorithm negotiation policy
+	//
+	// AlgorithmPreferenceOrder is the server's ranked list of signing algorithms used
+	// during negotiation (most-preferred first).  When a client sends supported_algs,
+	// the server walks this list and picks the first algorithm the client also supports.
+	// If empty, AllowedAlgorithms is used as the preference order.
+	AlgorithmPreferenceOrder []string
+
+	// PQCRequired, when true, means the server will only issue tokens using a
+	// post-quantum algorithm.  Token requests that cannot negotiate a PQC algorithm
+	// (because the client only supports classical algorithms) will be rejected with
+	// an error.  Use this to enforce a "PQC-only" deployment policy.
+	PQCRequired bool
+
+	// StrictAlgNegotiation, when true, rejects token requests where the client
+	// sends supported_algs but none of them intersect with the server's preference
+	// order.  When false (default), the server silently falls back to its default
+	// algorithm instead of returning an error.
+	StrictAlgNegotiation bool
 
 	// PKCE configuration
 	RequirePKCE                 bool     // Require PKCE for all clients
@@ -96,6 +117,17 @@ func DefaultOAuthConfig() *OAuthConfig {
 
 		SigningKeys:       []*JWTKeyConfig{},
 		AllowedAlgorithms: []string{"RS256", "RS384", "RS512", "ES256", "ES384", "ES512", "EdDSA", "ML-DSA-44", "ML-DSA-65", "ML-DSA-87"},
+
+		// Default negotiation preference: PQC algorithms first, then classical fallbacks.
+		// Operators can override this to change the priority ordering.
+		AlgorithmPreferenceOrder: []string{
+			"ML-DSA-87", "ML-DSA-65", "ML-DSA-44",
+			"SLH-DSA-SHA2-128f",
+			"Falcon-1024-Compressed", "Falcon-512-Compressed",
+			"EdDSA", "ES256", "ES384", "ES512",
+			"PS256", "RS256", "RS384", "RS512",
+		},
+		PQCRequired: false, // Classical fallback allowed by default
 
 		DeviceCodeDuration:   15 * time.Minute,
 		DeviceCodeInterval:   5,
@@ -252,6 +284,67 @@ type DiscoveryEndpoints struct {
 
 	// PushedAuthorizationEndpoint is the URL of the PAR endpoint (RFC 9126).
 	PushedAuthorizationEndpoint string
+}
+
+// preferenceOrder returns AlgorithmPreferenceOrder when set, otherwise AllowedAlgorithms.
+func (c *OAuthConfig) preferenceOrder() []string {
+	if len(c.AlgorithmPreferenceOrder) > 0 {
+		return c.AlgorithmPreferenceOrder
+	}
+	return c.AllowedAlgorithms
+}
+
+// NegotiateSigningKey selects the best signing key using the three-level priority hierarchy:
+//
+//  1. supportedAlgs (per-request client declaration, e.g. from supported_algs param)
+//  2. clientRegisteredAlg (per-client registered preference, e.g. Client.TokenSigningAlg)
+//  3. server AlgorithmPreferenceOrder / AllowedAlgorithms (global default)
+//
+// Returns the matching JWTKeyConfig, or nil when no key can be found.
+//
+// When PQCRequired is true and the negotiated algorithm is not post-quantum, nil is
+// returned so the caller can respond with an appropriate error.
+func (c *OAuthConfig) NegotiateSigningKey(supportedAlgs []string, clientRegisteredAlg string) *JWTKeyConfig {
+	serverOrder := c.preferenceOrder()
+
+	// --- Level 1: per-request supported_algs --------------------------------
+	if len(supportedAlgs) > 0 {
+		alg, ok := cryptography.NegotiateAlgorithm(serverOrder, supportedAlgs)
+		if ok {
+			if c.PQCRequired && !cryptography.IsPQCAlgorithm(alg) {
+				return nil // PQC enforcement: classical result rejected
+			}
+			if key := c.GetSigningKeyByAlgorithm(alg); key != nil {
+				return key
+			}
+		}
+		// No intersection — in strict mode, reject immediately instead of
+		// silently falling back to a server-chosen algorithm.
+		if c.StrictAlgNegotiation {
+			return nil
+		}
+		// Lenient mode: fall through to lower-priority levels (best-effort).
+	}
+
+	// --- Level 2: per-client registered algorithm ---------------------------
+	if clientRegisteredAlg != "" {
+		if key := c.GetSigningKeyByAlgorithm(clientRegisteredAlg); key != nil {
+			if c.PQCRequired && !cryptography.IsPQCAlgorithm(clientRegisteredAlg) {
+				return nil
+			}
+			return key
+		}
+	}
+
+	// --- Level 3: server default --------------------------------------------
+	key := c.GetDefaultSigningKey()
+	if key == nil {
+		return nil
+	}
+	if c.PQCRequired && !cryptography.IsPQCAlgorithm(key.Algorithm) {
+		return nil
+	}
+	return key
 }
 
 // AddSigningKey adds a new signing key to the configuration
